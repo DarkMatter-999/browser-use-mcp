@@ -7,6 +7,7 @@ import {
   readFile,
   readdir,
   rename,
+  rmdir,
   rm,
   stat,
   copyFile,
@@ -145,9 +146,11 @@ export class ExtensionStore {
       );
     }
     const existing = await this.list();
+    const createdDir = (await stat(this.#dir).catch(() => undefined)) === undefined;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     const staging = await mkdtemp(join(this.#dir, ".staging-"));
     let finalDir: string | undefined;
+    let added = false;
     try {
       let manifest: Manifest;
       let publicKeyBase64: string;
@@ -209,9 +212,12 @@ export class ExtensionStore {
         await rm(finalDir, { recursive: true, force: true });
         throw error;
       }
+      added = true;
       return { entry, permissions: describePermissions(manifest) };
     } finally {
       await rm(staging, { recursive: true, force: true });
+      // A failed first add leaves nothing behind, not even the empty directory it had to create.
+      if (!added && createdDir) await rmdir(this.#dir).catch(() => undefined);
     }
   }
 
@@ -263,10 +269,10 @@ export class ExtensionStore {
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     await chmod(this.#dir, 0o700).catch(() => undefined);
     const temp = `${this.#indexPath}.${randomBytes(6).toString("hex")}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ version: 1, extensions: entries }, null, 2)}\n`, {
-      mode: 0o600,
-    });
     try {
+      await writeFile(temp, `${JSON.stringify({ version: 1, extensions: entries }, null, 2)}\n`, {
+        mode: 0o600,
+      });
       await rename(temp, this.#indexPath);
     } catch (error) {
       await rm(temp, { force: true });

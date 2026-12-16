@@ -113,6 +113,7 @@ export class ExtensionSurfaces implements ExtensionOps {
   readonly #popups = new Map<string, number>();
   readonly #devtoolsPages = new Map<string, string>();
   #discovery: Promise<void> | undefined;
+  #listening = false;
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: ExtensionSurfacesOptions) {
@@ -565,7 +566,8 @@ export class ExtensionSurfaces implements ExtensionOps {
 
   /** Keeps surface bookkeeping in step with browser targets that close behind our back. */
   #ensureDiscovery(): Promise<void> {
-    this.#discovery ??= (async () => {
+    if (!this.#listening) {
+      this.#listening = true;
       this.#cdp.onTargetEvent((method, params) => {
         if (method === "Target.targetInfoChanged" && isRecord(params.targetInfo)) {
           const { targetId, url, title } = params.targetInfo;
@@ -579,8 +581,15 @@ export class ExtensionSurfaces implements ExtensionOps {
           void this.#onTargetDestroyed(params.targetId);
         }
       });
-      await this.#cdp.send("Target.setDiscoverTargets", { discover: true });
-    })();
+    }
+    // A failed attempt is not remembered, so a transient error does not disable discovery for good.
+    this.#discovery ??= this.#cdp
+      .send("Target.setDiscoverTargets", { discover: true })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        this.#discovery = undefined;
+        throw error;
+      });
     return this.#discovery;
   }
 

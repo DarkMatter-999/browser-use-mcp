@@ -669,6 +669,16 @@ describe("LaunchBackend", () => {
       expect(closed).toHaveLength(1);
     });
 
+    it("refuses to launch when an extension directory contains a comma", async () => {
+      await expect(
+        createFixture(
+          "default",
+          { extensions: [ext("one"), { ...ext("two"), dir: "/tmp/a,b" }] },
+          {},
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    });
+
     it("never gives extension arguments to a guest profile, even when extensions are passed", async () => {
       const { backend, launchCalls } = await createFixture(
         "guest",

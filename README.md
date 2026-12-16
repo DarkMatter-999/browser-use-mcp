@@ -259,16 +259,16 @@ From a source checkout, run these as `node packages/server/dist/cli.js <command>
 
 ## Configuration
 
-| Variable                   | Default          | Purpose                                                        |
-| -------------------------- | ---------------- | -------------------------------------------------------------- |
-| `BROWSER_USE_HOME`         | `~/.browser-use` | State directory: token, log, lock, IPC socket                  |
-| `BROWSER_USE_PORT`         | `38241`          | Loopback port for the extension connection                     |
-| `BROWSER_USE_MODE`         | `extension`      | `extension`, `headless`, or `auto`                             |
-| `BROWSER_USE_PROFILE`      | `default`        | Dedicated persistent profile (`default`) or disposable `guest` |
-| `BROWSER_USE_HEADLESS`     | `1`              | Launch mode only: `0` opens a visible browser window           |
-| `BROWSER_USE_CHROME_PATH`  | auto-discovered  | Optional path to a local Chrome/Chromium/Edge/Brave executable |
-| `BROWSER_USE_POINTER`      | on               | Set to `0` to disable the pointer overlay                      |
-| `BROWSER_USE_EXTENSION_ID` | pinned ID        | Override the allowed extension ID (development builds only)    |
+| Variable                   | Default          | Purpose                                                                             |
+| -------------------------- | ---------------- | ----------------------------------------------------------------------------------- |
+| `BROWSER_USE_HOME`         | `~/.browser-use` | State directory: token, log, lock, IPC socket                                       |
+| `BROWSER_USE_PORT`         | `38241`          | Loopback port for the extension connection                                          |
+| `BROWSER_USE_MODE`         | `extension`      | `extension`, `headless`, or `auto`                                                  |
+| `BROWSER_USE_PROFILE`      | `default`        | Dedicated persistent profile (`default`) or disposable `guest`                      |
+| `BROWSER_USE_HEADLESS`     | `1`              | Launch mode only: `0` opens a visible browser window; must match the running daemon |
+| `BROWSER_USE_CHROME_PATH`  | auto-discovered  | Optional path to a local Chrome/Chromium/Edge/Brave executable                      |
+| `BROWSER_USE_POINTER`      | on               | Set to `0` to disable the pointer overlay                                           |
+| `BROWSER_USE_EXTENSION_ID` | pinned ID        | Override the allowed extension ID (development builds only)                         |
 
 If you change the port, set the same port in the extension (`chrome.storage.local` key `port`).
 The daemon log is `~/.browser-use/daemon.log`.

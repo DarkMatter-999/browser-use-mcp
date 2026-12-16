@@ -294,6 +294,17 @@ describe("readDevToolsEndpoint", () => {
     );
   });
 
+  it("ignores an oversized DevToolsActivePort instead of reading it", async () => {
+    const dir = await tmp();
+    await writeFile(
+      join(dir, "DevToolsActivePort"),
+      `5555\n/devtools/browser/${"a".repeat(10_000)}\n`,
+    );
+    await expect(readDevToolsEndpoint(dir, { timeoutMs: 200 })).rejects.toMatchObject({
+      code: "TIMEOUT",
+    });
+  });
+
   it("times out with TIMEOUT when the file never appears", async () => {
     const dir = await tmp();
     await expect(readDevToolsEndpoint(dir, { timeoutMs: 150 })).rejects.toMatchObject({

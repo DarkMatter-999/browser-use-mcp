@@ -256,6 +256,12 @@ describe.skipIf(!chromiumAvailable)("extension control (launch mode)", () => {
         .find((tab) => tab.tabId === popupTab);
       expect(entry).toMatchObject({ kind: "extension_popup", extensionId, parentTabId: pageTab });
       expect(entry?.url).toBe(`chrome-extension://${extensionId}/popup.html`);
+      // The popup is one tab, not also a plain page entry that the pointer overlay could touch.
+      expect(
+        launched()
+          .listTabs()
+          .filter((tab) => tab.url === `chrome-extension://${extensionId}/popup.html`),
+      ).toHaveLength(1);
       await exercise(popupTab, "Fixture popup");
       await launched().closeTab(popupTab);
       expect(

@@ -252,6 +252,16 @@ export class LaunchBackend implements BrowserBackend {
     }
 
     const extensions = options.profile === "guest" ? [] : (options.extensions ?? []);
+    const badDir = extensions.find((extension) => extension.dir.includes(","));
+    if (badDir !== undefined) {
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        `Extension directory contains a comma and cannot be loaded: ${badDir.dir}`,
+        {
+          hint: "Chromium separates extension paths with commas; move BROWSER_USE_HOME to a path without one.",
+        },
+      );
+    }
     const extensionDirs = extensions.map((extension) => extension.dir).join(",");
 
     let launchedContext: BrowserContext | undefined;

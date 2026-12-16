@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserUseError, type JsonObject } from "@browser-use/protocol";
 import { WebSocket } from "ws";
@@ -269,6 +269,9 @@ function parseActivePort(content: string): string | undefined {
   return `ws://127.0.0.1:${Number(port)}${path}`;
 }
 
+/** DevToolsActivePort is two short lines; anything larger is not ours. */
+const MAX_ACTIVE_PORT_BYTES = 4096;
+
 /** Reads `<profileDir>/DevToolsActivePort` and returns the loopback browser websocket url. */
 export async function readDevToolsEndpoint(
   profileDir: string,
@@ -277,7 +280,11 @@ export async function readDevToolsEndpoint(
   const file = join(profileDir, "DevToolsActivePort");
   const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_ENDPOINT_TIMEOUT_MS);
   for (;;) {
-    const content = await readFile(file, "utf8").catch(() => undefined);
+    const size = (await stat(file).catch(() => undefined))?.size;
+    const content =
+      size === undefined || size > MAX_ACTIVE_PORT_BYTES
+        ? undefined
+        : await readFile(file, "utf8").catch(() => undefined);
     const url = content === undefined ? undefined : parseActivePort(content);
     if (url !== undefined) return url;
     if (Date.now() >= deadline) {

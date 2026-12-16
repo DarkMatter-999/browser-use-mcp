@@ -218,7 +218,7 @@ describe("ExtensionStore.add (crx)", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     expect(await store.list()).toEqual([]);
-    expect(await readdir(dir)).toEqual([]);
+    await expect(readdir(dir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("rejects a CRX whose zip has no manifest, leaving nothing behind", async () => {
@@ -227,7 +227,32 @@ describe("ExtensionStore.add (crx)", () => {
     await expect(
       store.add({ source: { kind: "crx", bytes: crx, origin: "x" }, grantSiteAccess: false }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-    expect(await readdir(dir)).toEqual([]);
+    await expect(readdir(dir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("does not remove a store directory that already held extensions when a later add fails", async () => {
+    const { store, dir } = await newStore();
+    const source = await makeSource(baseManifest);
+    await store.add({ source: { kind: "directory", path: source }, grantSiteAccess: false });
+    await expect(
+      store.add({
+        source: { kind: "crx", bytes: new Uint8Array([1, 2, 3]), origin: "x" },
+        grantSiteAccess: false,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect((await readdir(dir)).sort()).toEqual(["bu-fixture", "extensions.json"]);
+  });
+
+  it("leaves no temporary file behind when the index cannot be written", async () => {
+    const { store, dir } = await newStore();
+    const source = await makeSource(baseManifest);
+    await mkdir(dir, { recursive: true });
+    // A directory where the index file belongs makes the final rename fail.
+    await mkdir(join(dir, "extensions.json"));
+    await expect(
+      store.add({ source: { kind: "directory", path: source }, grantSiteAccess: false }),
+    ).rejects.toBeDefined();
+    expect((await readdir(dir)).sort()).toEqual(["extensions.json"]);
   });
 });
 
