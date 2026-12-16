@@ -9,7 +9,7 @@ import type {
   JsonValue,
 } from "@browser-use/protocol";
 import { type Paths, resolvePaths } from "../../src/config";
-import type { BrowserBackend, CdpEventListener } from "../../src/daemon/backend";
+import type { BrowserBackend, CdpEventListener, ExtensionOps } from "../../src/daemon/backend";
 import { IpcServer } from "../../src/daemon/ipc-server";
 import type { Logger } from "../../src/daemon/log";
 import { PairingCodes } from "../../src/daemon/token-store";
@@ -25,6 +25,8 @@ export class StubBackend implements BrowserBackend {
     pointer: true,
     extensions: false,
   } as const;
+  /** Set to simulate a launch backend with extension control. */
+  extensions: ExtensionOps | undefined;
   tabs: ConnectedTab[] = [];
   downloads: DownloadInfo[] = [];
   commands: { tabId: number; method: string; params: JsonObject }[] = [];

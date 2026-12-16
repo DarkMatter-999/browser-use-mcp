@@ -15,7 +15,7 @@ import {
   serializeIpcMessage,
 } from "@browser-use/protocol";
 import { isPipe } from "../client/ensure-daemon";
-import type { BrowserBackend } from "./backend";
+import type { BrowserBackend, ExtensionOps } from "./backend";
 import type { Logger } from "./log";
 import type { PairingCodes } from "./token-store";
 
@@ -133,6 +133,20 @@ export class IpcServer {
         : { fallbackReason: this.#deps.fallbackReason }),
       capabilities: backend.capabilities,
     };
+  }
+
+  #extensionOps(): ExtensionOps {
+    const ops = this.#deps.backend.extensions;
+    if (!ops) {
+      throw new BrowserUseError(
+        "UNSUPPORTED_CAPABILITY",
+        "Extension control is not available in this session",
+        {
+          hint: "Extension control needs launch mode (BROWSER_USE_MODE=headless) with BROWSER_USE_PROFILE=default and at least one enabled extension; see `browseruse-mcp extensions add`.",
+        },
+      );
+    }
+    return ops;
   }
 
   #browserConfig(): BrowserConfig {
@@ -264,6 +278,20 @@ export class IpcServer {
               message.params,
               message.timeoutMs,
             );
+            break;
+          case "listExtensions":
+            value = await this.#extensionOps().listExtensions();
+            break;
+          case "openDevTools":
+            value = await this.#extensionOps().openDevTools(message.tabId, message.panel);
+            break;
+          case "openExtension":
+            value = await this.#extensionOps().openExtension({
+              extensionId: message.extensionId,
+              kind: message.kind,
+              ...(message.path === undefined ? {} : { path: message.path }),
+              ...(message.tabId === undefined ? {} : { tabId: message.tabId }),
+            });
             break;
           case "createPairingCode":
             value = { code: this.#deps.pairing.create(), expiresInSeconds: 300 };

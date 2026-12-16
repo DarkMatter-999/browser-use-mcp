@@ -8,6 +8,8 @@ import {
   type DownloadInfo,
   daemonStatusSchema,
   downloadInfoSchema,
+  type ExtensionInfo,
+  extensionInfoSchema,
   type IpcClientMessage,
   type JsonObject,
   type JsonValue,
@@ -218,6 +220,35 @@ export class DaemonClient {
     timeoutMs = 10_000,
   ): Promise<JsonValue> {
     return this.#request({ type: "sendCommand", tabId, method, params, timeoutMs });
+  }
+
+  async listExtensions(): Promise<ExtensionInfo[]> {
+    return z.array(extensionInfoSchema).parse(await this.#request({ type: "listExtensions" }));
+  }
+
+  async openDevTools(tabId: number, panel?: string): Promise<number> {
+    const value = await this.#request({
+      type: "openDevTools",
+      tabId,
+      ...(panel === undefined ? {} : { panel }),
+    });
+    return this.#tabIdFrom(value);
+  }
+
+  async openExtension(args: {
+    extensionId: string;
+    kind: "popup" | "options" | "page";
+    path?: string;
+    tabId?: number;
+  }): Promise<number> {
+    return this.#tabIdFrom(await this.#request({ type: "openExtension", ...args }));
+  }
+
+  #tabIdFrom(value: JsonValue): number {
+    if (typeof value !== "number") {
+      throw new BrowserUseError("INTERNAL", "Daemon returned an invalid tab id");
+    }
+    return value;
   }
 
   async listDownloads(): Promise<DownloadInfo[]> {

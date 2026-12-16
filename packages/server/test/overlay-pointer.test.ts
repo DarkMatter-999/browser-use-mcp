@@ -90,4 +90,33 @@ describe("OverlayPointer", () => {
     await pointer.moveTo(1, Number.NaN, 5, "x");
     expect(ctx.calls).toHaveLength(0);
   });
+
+  it("never touches extension surfaces, but still serves ordinary and extension-mode tabs", async () => {
+    const surfaceTabs = [
+      { tabId: 1, url: "https://a/", title: "A" },
+      { tabId: 2, url: "x", title: "panel", kind: "devtools_panel" as const },
+      { tabId: 3, url: "x", title: "popup", kind: "extension_popup" as const },
+      { tabId: 4, url: "x", title: "page", kind: "extension_page" as const },
+      { tabId: 5, url: "https://b/", title: "B", kind: "page" as const },
+    ];
+    const ctx = scriptedContext(handlers, surfaceTabs);
+    const pointer = new OverlayPointer(ctx, true);
+    for (const tabId of [2, 3, 4]) {
+      await pointer.ensureInstalled(tabId);
+      await pointer.moveTo(tabId, 10, 20, "Click");
+      const restore = await pointer.hideForCapture(tabId);
+      await restore();
+    }
+    expect(ctx.calls).toHaveLength(0);
+    await pointer.moveTo(1, 10, 20, "Click");
+    await pointer.moveTo(5, 10, 20, "Click");
+    expect(new Set(ctx.calls.map((call) => call.tabId))).toEqual(new Set([1, 5]));
+  });
+
+  it("treats a tab that is not listed like a page", async () => {
+    const ctx = scriptedContext(handlers, []);
+    const pointer = new OverlayPointer(ctx, true);
+    await pointer.moveTo(9, 10, 20, "Click");
+    expect(ctx.calls.length).toBeGreaterThan(0);
+  });
 });

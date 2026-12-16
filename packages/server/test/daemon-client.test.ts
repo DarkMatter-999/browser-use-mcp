@@ -363,4 +363,72 @@ describe("DaemonClient", () => {
       );
     }
   });
+
+  describe("extension control", () => {
+    const ID = "abcdefghijklmnopabcdefghijklmnop";
+
+    it("sends the three requests and decodes the answers", async () => {
+      const { daemon, client } = await connect();
+      const seen: unknown[] = [];
+      daemon.backend.extensions = {
+        listExtensions: () =>
+          Promise.resolve([
+            {
+              id: ID,
+              name: "Thing",
+              version: "1.0.0",
+              hasPopup: false,
+              hasOptionsPage: true,
+              hasDevtoolsPage: true,
+              siteAccessGranted: true,
+            },
+          ]),
+        openDevTools: (tabId, panel) => {
+          seen.push(["devtools", tabId, panel]);
+          return Promise.resolve(21);
+        },
+        openExtension: (args) => {
+          seen.push(["open", args]);
+          return Promise.resolve(22);
+        },
+      };
+      expect(await client.listExtensions()).toMatchObject([{ id: ID, siteAccessGranted: true }]);
+      expect(await client.openDevTools(4, "Panel")).toBe(21);
+      expect(await client.openDevTools(4)).toBe(21);
+      expect(await client.openExtension({ extensionId: ID, kind: "page", path: "a.html" })).toBe(
+        22,
+      );
+      expect(seen).toEqual([
+        ["devtools", 4, "Panel"],
+        ["devtools", 4, undefined],
+        ["open", { extensionId: ID, kind: "page", path: "a.html" }],
+      ]);
+    });
+
+    it("surfaces UNSUPPORTED_CAPABILITY from a backend without extension control", async () => {
+      const { client } = await connect();
+      await expect(client.listExtensions()).rejects.toMatchObject({
+        code: "UNSUPPORTED_CAPABILITY",
+      });
+      await expect(client.openDevTools(1)).rejects.toMatchObject({
+        code: "UNSUPPORTED_CAPABILITY",
+      });
+    });
+
+    it("rejects an invalid answer from the daemon", async () => {
+      const { daemon, client } = await connect();
+      daemon.backend.extensions = {
+        listExtensions: () => Promise.resolve([{ nonsense: true }] as never),
+        openDevTools: () => Promise.resolve("x" as never),
+        openExtension: () => Promise.resolve(null as never),
+      };
+      await expect(client.listExtensions()).rejects.toThrow();
+      await expect(client.openDevTools(1)).rejects.toMatchObject({ code: "INTERNAL" });
+      await expect(
+        client.openExtension({ extensionId: ID, kind: "options" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL",
+      });
+    });
+  });
 });

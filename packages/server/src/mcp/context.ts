@@ -2,6 +2,7 @@ import type {
   ConnectedTab,
   DaemonStatus,
   DownloadInfo,
+  ExtensionInfo,
   JsonObject,
   JsonValue,
 } from "@browser-use/protocol";
@@ -23,6 +24,15 @@ export interface DaemonApi {
     timeoutMs?: number,
   ): Promise<JsonValue>;
   listDownloads(): Promise<DownloadInfo[]>;
+  /** Extension control: launch mode only. */
+  listExtensions(): Promise<ExtensionInfo[]>;
+  openDevTools(tabId: number, panel?: string): Promise<number>;
+  openExtension(args: {
+    extensionId: string;
+    kind: "popup" | "options" | "page";
+    path?: string;
+    tabId?: number;
+  }): Promise<number>;
   subscribe(tabId: number, listener: CdpListener): () => void;
   onTabRemoved(listener: (tabId: number) => void): () => void;
 }

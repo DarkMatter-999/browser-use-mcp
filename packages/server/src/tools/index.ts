@@ -4,6 +4,7 @@ import { downloadTools } from "./downloads";
 import { emulationTools } from "./emulation";
 import { evaluateTools } from "./evaluate";
 import { exportTools } from "./export";
+import { extensionTools } from "./extensions";
 import { inspectTools } from "./inspect";
 import { interactionTools } from "./interaction";
 import { navigationTools } from "./navigation";
@@ -31,4 +32,5 @@ export const allTools: readonly AnyTool[] = [
   ...emulationTools,
   ...performanceTools,
   ...exportTools,
+  ...extensionTools,
 ];
