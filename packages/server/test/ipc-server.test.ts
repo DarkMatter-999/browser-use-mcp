@@ -76,6 +76,38 @@ describe("IpcServer", () => {
     c.socket.destroy();
   });
 
+  it("rejects a client that asks for a visible window from a headless-default daemon", async () => {
+    daemon = await startInProcessDaemon();
+    const c = open(daemon.paths.ipcEndpoint);
+    c.send({
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      clientVersion: "0.0.1",
+      browserConfig: { mode: "extension", profile: "default", headless: false },
+    });
+
+    expect(await c.next((m) => m.type === "helloAck")).toMatchObject({
+      error: { code: "CONFIG_MISMATCH" },
+    });
+    c.socket.destroy();
+  });
+
+  it("accepts a client that omits headless against a daemon that omits it", async () => {
+    daemon = await startInProcessDaemon();
+    const c = open(daemon.paths.ipcEndpoint);
+    c.send({
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      clientVersion: "0.0.1",
+      browserConfig: { mode: "extension", profile: "default" },
+    });
+
+    const ack = await c.next((m) => m.type === "helloAck");
+    expect(ack).not.toHaveProperty("error");
+    expect(ack).toMatchObject({ effectiveBrowserConfig: { mode: "extension" } });
+    c.socket.destroy();
+  });
+
   it("reports backend mode and capabilities in status", async () => {
     daemon = await startInProcessDaemon();
     const c = open(daemon.paths.ipcEndpoint);

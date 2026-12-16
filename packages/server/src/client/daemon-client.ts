@@ -347,6 +347,7 @@ export class DaemonClient {
             message.error ??
             (requested.profile !== message.effectiveBrowserConfig.profile ||
             requested.executablePath !== message.effectiveBrowserConfig.executablePath ||
+            (requested.headless ?? true) !== (message.effectiveBrowserConfig.headless ?? true) ||
             (requested.mode !== "auto" && requested.mode !== message.effectiveBrowserConfig.mode)
               ? {
                   code: "CONFIG_MISMATCH" as const,

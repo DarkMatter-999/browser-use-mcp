@@ -149,6 +149,7 @@ export class IpcServer {
         ? {}
         : { executablePath: browserConfig.executablePath }),
       ...(backend.browserName === undefined ? {} : { browserName: backend.browserName }),
+      ...(browserConfig.headless === undefined ? {} : { headless: browserConfig.headless }),
     };
   }
 
@@ -157,7 +158,8 @@ export class IpcServer {
     if (
       requested.mode === actual.mode &&
       requested.profile === actual.profile &&
-      requested.executablePath === actual.executablePath
+      requested.executablePath === actual.executablePath &&
+      (requested.headless ?? true) === (actual.headless ?? true)
     ) {
       return undefined;
     }

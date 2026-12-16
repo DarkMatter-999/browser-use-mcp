@@ -4,6 +4,7 @@ import {
   DEFAULT_BRIDGE_PORT,
   pointerEnabled,
   resolveBrowserConfig,
+  resolveExtensionsDir,
   resolveExtensionId,
   resolvePaths,
   resolvePort,
@@ -120,5 +121,33 @@ describe("resolveProfileDir", () => {
         "win32",
       ),
     ).toBe("C:\\bu-home\\profile");
+  });
+});
+
+describe("BROWSER_USE_HEADLESS", () => {
+  it("leaves headless unset by default and for 1 (true is the default)", () => {
+    expect(resolveBrowserConfig({})).not.toHaveProperty("headless");
+    expect(resolveBrowserConfig({ BROWSER_USE_HEADLESS: "1" })).not.toHaveProperty("headless");
+  });
+
+  it("sets headless false for 0", () => {
+    expect(resolveBrowserConfig({ BROWSER_USE_HEADLESS: "0" }).headless).toBe(false);
+  });
+
+  it("rejects any other value", () => {
+    expect(() => resolveBrowserConfig({ BROWSER_USE_HEADLESS: "maybe" })).toThrow(
+      /BROWSER_USE_HEADLESS must be 0 or 1/,
+    );
+  });
+});
+
+describe("resolveExtensionsDir", () => {
+  it("is the extensions directory under the state home", () => {
+    expect(
+      resolveExtensionsDir(resolvePaths({ BROWSER_USE_HOME: "/tmp/bu-x" }, "linux"), "linux"),
+    ).toBe("/tmp/bu-x/extensions");
+    expect(
+      resolveExtensionsDir(resolvePaths({ BROWSER_USE_HOME: "C:\\bu" }, "win32"), "win32"),
+    ).toBe("C:\\bu\\extensions");
   });
 });
