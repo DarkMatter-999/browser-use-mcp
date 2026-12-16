@@ -9,7 +9,14 @@ function backend(
 ): BrowserBackend {
   return {
     kind,
-    capabilities: { cdp: true, downloads: true, dialogs: true, fileAccess: true, pointer: true },
+    capabilities: {
+      cdp: true,
+      downloads: true,
+      dialogs: true,
+      fileAccess: true,
+      pointer: true,
+      extensions: false,
+    },
     isConnected: () => true,
     listTabs: () => [],
     listDownloads: () => [],

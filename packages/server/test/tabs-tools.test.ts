@@ -31,7 +31,14 @@ describe("tab tools", () => {
       mode: "extension" as const,
       requestedMode: "extension" as const,
       profile: "default" as const,
-      capabilities: { cdp: true, downloads: true, dialogs: true, fileAccess: true, pointer: true },
+      capabilities: {
+        cdp: true,
+        downloads: true,
+        dialogs: true,
+        fileAccess: true,
+        pointer: true,
+        extensions: false,
+      },
     };
     const ctx = makeContext({ status: () => Promise.resolve(status) });
     expect(parse(await tool("browser_status").run(ctx, {}))).toMatchObject({
@@ -69,6 +76,7 @@ describe("tab tools", () => {
             dialogs: true,
             fileAccess: true,
             pointer: true,
+            extensions: false,
           },
         }),
     });

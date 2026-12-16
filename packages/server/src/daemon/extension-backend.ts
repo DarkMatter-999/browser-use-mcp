@@ -40,6 +40,7 @@ export class ExtensionBackend implements BrowserBackend {
     dialogs: true,
     fileAccess: true,
     pointer: true,
+    extensions: false,
   } as const;
   readonly #bridge: BridgeServer;
   readonly #dialogs = new DialogTracker();

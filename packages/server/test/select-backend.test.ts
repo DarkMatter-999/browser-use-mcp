@@ -6,7 +6,14 @@ import { selectBackend, waitForExtension } from "../src/daemon/select-backend";
 function backend(kind: "extension" | "headless"): BrowserBackend {
   return {
     kind,
-    capabilities: { cdp: true, downloads: true, dialogs: true, fileAccess: true, pointer: true },
+    capabilities: {
+      cdp: true,
+      downloads: true,
+      dialogs: true,
+      fileAccess: true,
+      pointer: true,
+      extensions: false,
+    },
     isConnected: () => true,
     listTabs: () => [],
     listDownloads: () => [],

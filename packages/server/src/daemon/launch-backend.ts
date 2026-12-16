@@ -147,6 +147,7 @@ export class LaunchBackend implements BrowserBackend {
     dialogs: true,
     fileAccess: true,
     pointer: true,
+    extensions: false,
   } as const;
   readonly browser: DiscoveredBrowser;
   readonly browserName: string;

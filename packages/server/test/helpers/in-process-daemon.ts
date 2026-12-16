@@ -23,6 +23,7 @@ export class StubBackend implements BrowserBackend {
     dialogs: true,
     fileAccess: true,
     pointer: true,
+    extensions: false,
   } as const;
   tabs: ConnectedTab[] = [];
   downloads: DownloadInfo[] = [];

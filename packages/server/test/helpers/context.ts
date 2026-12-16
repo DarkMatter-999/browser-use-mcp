@@ -48,6 +48,7 @@ export function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
           dialogs: true,
           fileAccess: true,
           pointer: true,
+          extensions: false,
         },
       }),
     openTab: () => Promise.resolve(1),

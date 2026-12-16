@@ -4,6 +4,7 @@ import { BrowserUseError, errorPayloadSchema } from "../src/errors";
 import {
   browserConfigSchema,
   backendCapabilitiesSchema,
+  extensionInfoSchema,
   daemonStatusSchema,
   type IpcClientMessage,
   MAX_IPC_MESSAGE_BYTES,
@@ -155,7 +156,14 @@ describe("daemonStatusSchema", () => {
     mode: "extension",
     requestedMode: "extension",
     profile: "default",
-    capabilities: { cdp: true, downloads: true, dialogs: true, fileAccess: true, pointer: true },
+    capabilities: {
+      cdp: true,
+      downloads: true,
+      dialogs: true,
+      fileAccess: true,
+      pointer: true,
+      extensions: false,
+    },
   };
 
   it("parses a full status", () => {
@@ -180,6 +188,7 @@ describe("daemonStatusSchema", () => {
         dialogs: true,
         fileAccess: true,
         pointer: true,
+        extensions: false,
       },
     };
     expect(daemonStatusSchema.parse(headlessStatus)).toEqual(headlessStatus);
@@ -209,7 +218,14 @@ describe("browser IPC configuration", () => {
         fileAccess: true,
         pointer: false,
       }),
-    ).toEqual({ cdp: true, downloads: true, dialogs: true, fileAccess: true, pointer: false });
+    ).toEqual({
+      cdp: true,
+      downloads: true,
+      dialogs: true,
+      fileAccess: true,
+      pointer: false,
+      extensions: false,
+    });
     expect(
       errorPayloadSchema.parse({
         code: "CONFIG_MISMATCH",
@@ -217,5 +233,68 @@ describe("browser IPC configuration", () => {
         hint: "Stop the daemon, then restart with matching MCP config.",
       }).code,
     ).toBe("CONFIG_MISMATCH");
+  });
+});
+
+describe("extension control messages", () => {
+  const parse = (message: object) =>
+    parseIpcClientMessage(JSON.stringify({ ...message, protocolVersion: PROTOCOL_VERSION }));
+
+  it("parses listExtensions, openDevTools and openExtension", () => {
+    expect(parse({ type: "listExtensions", id: 1 })).toMatchObject({ type: "listExtensions" });
+    expect(parse({ type: "openDevTools", id: 2, tabId: 4, panel: "My Panel" })).toMatchObject({
+      tabId: 4,
+      panel: "My Panel",
+    });
+    expect(
+      parse({
+        type: "openExtension",
+        id: 3,
+        extensionId: "a".repeat(32),
+        kind: "page",
+        path: "x.html",
+      }),
+    ).toMatchObject({ kind: "page", path: "x.html" });
+  });
+
+  it("rejects an unknown openExtension kind and an empty panel name", () => {
+    expect(() =>
+      parse({ type: "openExtension", id: 3, extensionId: "a".repeat(32), kind: "nope" }),
+    ).toThrow(BrowserUseError);
+    expect(() => parse({ type: "openDevTools", id: 2, tabId: 4, panel: "" })).toThrow(
+      BrowserUseError,
+    );
+  });
+
+  it("defaults capabilities.extensions to false and accepts configs without headless", () => {
+    expect(
+      backendCapabilitiesSchema.parse({
+        cdp: true,
+        downloads: true,
+        dialogs: true,
+        fileAccess: true,
+        pointer: true,
+      }).extensions,
+    ).toBe(false);
+    expect(browserConfigSchema.parse({ mode: "headless", profile: "default" })).toEqual({
+      mode: "headless",
+      profile: "default",
+    });
+    expect(
+      browserConfigSchema.parse({ mode: "headless", profile: "default", headless: false }).headless,
+    ).toBe(false);
+  });
+
+  it("validates extension info", () => {
+    const info = {
+      id: "a".repeat(32),
+      name: "Fixture",
+      version: "1.0.0",
+      hasPopup: true,
+      hasOptionsPage: false,
+      hasDevtoolsPage: true,
+      siteAccessGranted: false,
+    };
+    expect(extensionInfoSchema.parse(info)).toEqual(info);
   });
 });
