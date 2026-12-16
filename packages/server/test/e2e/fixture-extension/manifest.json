@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "BU Fixture",
+  "version": "1.0.0",
+  "permissions": ["storage"],
+  "action": { "default_title": "BU Fixture", "default_popup": "popup.html" },
+  "options_page": "options.html",
+  "devtools_page": "devtools.html",
+  "background": { "service_worker": "sw.js" }
+}

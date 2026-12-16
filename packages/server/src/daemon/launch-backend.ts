@@ -20,6 +20,7 @@ import type { BrowserBackend, CdpEventListener, ExtensionOps } from "./backend";
 import { BrowserCdp, readDevToolsEndpoint } from "./browser-cdp";
 import type { CdpSessionLike } from "./cdp-session";
 import { prepareDevToolsPreferences } from "./devtools-preferences";
+import { ExtensionSurfaces } from "./extension-surfaces";
 import type { LoadedExtension } from "../extensions/store";
 
 export interface LaunchBackendOptions {
@@ -69,6 +70,9 @@ interface TabSession {
   session: CdpSessionLike;
   page?: Page;
   surface?: SurfaceInit;
+  /** Set on ordinary pages that show an extension's own page (options, explicit paths). */
+  kind?: TabKind;
+  extensionId?: string;
   /** Stops the backend's own event listener on a surface session. */
   release?: () => void;
   title: string;
@@ -313,6 +317,9 @@ export class LaunchBackend implements BrowserBackend {
         extensions,
       );
       await Promise.all(launchedContext.pages().map((page) => backend.#registerPage(page)));
+      if (cdp) {
+        backend.setExtensionOps(new ExtensionSurfaces({ backend, cdp, extensions }));
+      }
       return backend;
     } catch (error) {
       await cdp?.close().catch(() => undefined);
@@ -331,18 +338,16 @@ export class LaunchBackend implements BrowserBackend {
     return [...this.#tabs.entries()].map(([tabId, tab]) => {
       const pendingDialog = this.#dialogs.get(tabId);
       const { surface } = tab;
+      const kind = surface?.kind ?? tab.kind;
+      const extensionId = surface?.extensionId ?? tab.extensionId;
       const currentUrl = surface ? surface.url() : (tab.page?.url() ?? "");
       return {
         tabId,
         url: currentUrl === "" ? "about:blank" : currentUrl,
         title: surface ? surface.title() : tab.title,
-        ...(surface === undefined
-          ? {}
-          : {
-              kind: surface.kind,
-              ...(surface.extensionId === undefined ? {} : { extensionId: surface.extensionId }),
-              ...(surface.parentTabId === undefined ? {} : { parentTabId: surface.parentTabId }),
-            }),
+        ...(kind === undefined ? {} : { kind }),
+        ...(extensionId === undefined ? {} : { extensionId }),
+        ...(surface?.parentTabId === undefined ? {} : { parentTabId: surface.parentTabId }),
         ...(pendingDialog === undefined ? {} : { pendingDialog }),
       };
     });
@@ -374,6 +379,50 @@ export class LaunchBackend implements BrowserBackend {
     }
     await tab.page?.close();
     await this.#removeTab(tabId);
+  }
+
+  /** Brings a page tab to the front (needed before opening a popup in a window). */
+  async activate(tabId: number): Promise<void> {
+    this.#requireConnected();
+    const tab = this.#tabs.get(tabId);
+    if (!tab) throw new BrowserUseError("TAB_NOT_CONNECTED", `Tab ${tabId} is not connected`);
+    await tab.page?.bringToFront();
+  }
+
+  /** Opens one of an extension's own pages in a normal tab and tags it with the extension id. */
+  async openExtensionPage(
+    url: string,
+    extensionId: string,
+    options: { fresh?: boolean } = {},
+  ): Promise<number> {
+    this.#requireConnected();
+    if (options.fresh !== true) {
+      const existing = this.listTabs().find(
+        (tab) =>
+          tab.kind === "extension_page" && tab.extensionId === extensionId && tab.url === url,
+      );
+      if (existing) return existing.tabId;
+    }
+    const page = await this.#context.newPage();
+    const tabId = await this.#registerPage(page);
+    const tab = this.#tabs.get(tabId);
+    if (tab) {
+      tab.kind = "extension_page";
+      tab.extensionId = extensionId;
+    }
+    try {
+      await page.goto(url);
+    } catch (error) {
+      await page.close().catch(() => undefined);
+      await this.#removeTab(tabId);
+      throw new BrowserUseError("INVALID_ARGUMENT", `Could not open ${url}`, {
+        hint: "Check that the file exists inside the extension.",
+        cause: error,
+      });
+    }
+    if (tab) tab.title = await page.title().catch(() => "");
+    this.#emitTabs();
+    return tabId;
   }
 
   /** Installs extension operations; flips `capabilities.extensions` on. */
