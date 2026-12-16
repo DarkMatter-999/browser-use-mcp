@@ -2,7 +2,7 @@ import type { DaemonApi } from "../mcp/context";
 import { OVERLAY_SCRIPT } from "./overlay-script";
 import type { Pointer } from "./types";
 
-type PointerApi = Pick<DaemonApi, "sendCommand" | "subscribe" | "onTabRemoved">;
+type PointerApi = Pick<DaemonApi, "sendCommand" | "subscribe" | "onTabRemoved" | "listTabs">;
 const MAX_LABEL = 80;
 
 export class OverlayPointer implements Pointer {
@@ -13,8 +13,14 @@ export class OverlayPointer implements Pointer {
     readonly enabled: boolean,
   ) {}
 
+  /** The pointer overlay is for pages; DevTools panels, popups and extension pages are left alone. */
+  #isSurface(tabId: number): boolean {
+    const tab = this.api.listTabs().find((candidate) => candidate.tabId === tabId);
+    return tab?.kind !== undefined && tab.kind !== "page";
+  }
+
   async ensureInstalled(tabId: number): Promise<void> {
-    if (!this.enabled) return;
+    if (!this.enabled || this.#isSurface(tabId)) return;
     if (!this.#installed.has(tabId)) {
       await this.api.sendCommand(tabId, "Page.addScriptToEvaluateOnNewDocument", {
         source: OVERLAY_SCRIPT,
@@ -34,7 +40,8 @@ export class OverlayPointer implements Pointer {
   }
 
   async moveTo(tabId: number, x: number, y: number, label: string): Promise<void> {
-    if (!this.enabled || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!this.enabled || !Number.isFinite(x) || !Number.isFinite(y) || this.#isSurface(tabId))
+      return;
     try {
       await this.ensureInstalled(tabId);
       const text = JSON.stringify(label.slice(0, MAX_LABEL));
@@ -47,7 +54,7 @@ export class OverlayPointer implements Pointer {
   }
 
   async hideForCapture(tabId: number): Promise<() => Promise<void>> {
-    if (!this.enabled) return () => Promise.resolve();
+    if (!this.enabled || this.#isSurface(tabId)) return () => Promise.resolve();
     const call = async (method: "hide" | "show"): Promise<void> => {
       try {
         await this.api.sendCommand(tabId, "Runtime.evaluate", {

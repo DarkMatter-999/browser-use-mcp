@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { BrowserUseError } from "../src/errors";
 import { PROTOCOL_VERSION } from "../src/version";
 import {
+  connectedTabSchema,
   MAX_WIRE_MESSAGE_BYTES,
   parseWireMessage,
   serializeWireMessage,
@@ -174,5 +175,28 @@ describe("wire messages", () => {
     expect(() => parseWireMessage(JSON.stringify({ ...samples[4], tabId: 0 }))).toThrow(
       BrowserUseError,
     );
+  });
+});
+
+describe("connected tab surfaces", () => {
+  const base = { tabId: 3, url: "https://example.com/", title: "Example" };
+
+  it("parses a surface tab with kind, extension id and parent", () => {
+    const tab = {
+      ...base,
+      kind: "devtools_panel",
+      extensionId: "a".repeat(32),
+      parentTabId: 2,
+    };
+    expect(connectedTabSchema.parse(tab)).toEqual(tab);
+  });
+
+  it("still parses a plain tab without the new fields", () => {
+    expect(connectedTabSchema.parse(base)).toEqual(base);
+  });
+
+  it("rejects an invalid extension id and an unknown kind", () => {
+    expect(connectedTabSchema.safeParse({ ...base, extensionId: "A" }).success).toBe(false);
+    expect(connectedTabSchema.safeParse({ ...base, kind: "frame" }).success).toBe(false);
   });
 });

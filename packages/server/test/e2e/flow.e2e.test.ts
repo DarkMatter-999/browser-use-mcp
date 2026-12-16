@@ -24,7 +24,7 @@ import {
   tempDir,
 } from "./harness";
 
-// The 38 tools reported by Task 20 (test/registry.test.ts).
+// The 41 tools reported by test/registry.test.ts.
 const EXPECTED_TOOLS = [
   "browser_status",
   "browser_tabs",
@@ -64,6 +64,9 @@ const EXPECTED_TOOLS = [
   "browser_snapshot",
   "browser_upload",
   "browser_downloads",
+  "browser_extensions",
+  "browser_devtools_open",
+  "browser_extension_open",
 ];
 
 const PAIRING_CODE = /([A-Z2-9]{4}-[A-Z2-9]{4})/;

@@ -11,6 +11,8 @@ export default tseslint.config(
       "**/coverage/**",
       "**/test-results/**",
       "docs/**",
+      // Plain browser scripts for the extension fixture; not part of the TypeScript project.
+      "packages/server/test/e2e/fixture-extension/**",
     ],
   },
   js.configs.recommended,

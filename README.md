@@ -124,6 +124,7 @@ All tools are named `browser_*`. Tools that act on an element accept a `ref` fro
 | Files and dialogs   | `browser_upload`, `browser_downloads`, `browser_handle_dialog`                                                                                                                                |
 | Diagnostics         | `browser_console`, `browser_network`, `browser_clear_diagnostics`, `browser_performance`, `browser_trace`                                                                                     |
 | Storage and context | `browser_cookies`, `browser_storage`, `browser_emulate`, `browser_reset_emulation`                                                                                                            |
+| Extensions          | `browser_extensions`, `browser_devtools_open`, `browser_extension_open` (launch mode only, see [Controlling extensions](#controlling-extensions-launch-mode-only))                            |
 
 Things worth knowing:
 
@@ -137,6 +138,92 @@ Things worth knowing:
   turn it off.
 - **Cross-origin iframes** are not included in `browser_snapshot` yet.
 
+## Controlling extensions (launch mode only)
+
+Browser Use can drive other browser extensions, for example to run an extension's DevTools panel or
+popup the way you would by hand. This is generic: it works with any extension, and it is just the
+ordinary `browser_snapshot`, `browser_click`, `browser_type` and `browser_screenshot` tools pointed at
+the extension's panel, popup or page.
+
+**This does not work in extension mode, and most likely cannot.** In extension mode Browser Use
+controls tabs in your own browser through the Browser Use extension and `chrome.debugger`. Chrome does
+not let that API attach to other extensions' pages, popups or DevTools windows, and Browser Use cannot
+install extensions into a browser it did not start. Extension control therefore needs launch mode
+(`BROWSER_USE_MODE=headless`), where the daemon starts its own browser, loads the extensions into it,
+and talks to it directly. It also needs the `default` profile. The three tools below return
+`UNSUPPORTED_CAPABILITY` anywhere else.
+
+### Set up
+
+```sh
+# 1. Install an extension: an unpacked directory, a .crx file, a Chrome Web Store URL, or an id.
+browseruse-mcp extensions add ./my-extension
+browseruse-mcp extensions add https://chromewebstore.google.com/detail/<name>/<id>
+
+# 2. Use launch mode, and restart the daemon so it loads the extension.
+#    Add BROWSER_USE_MODE=headless to your MCP server config's env, then:
+browseruse-mcp stop
+
+# 3. Check it.
+browseruse-mcp extensions list
+browseruse-mcp doctor
+```
+
+`extensions add` prints the extension's name, version, id and permissions before it finishes. Adding
+from the Web Store downloads the package, and only happens when you run that command. Other commands:
+`list [--json]`, `remove <name|id>`, `enable <name|id>` and `disable <name|id>`; changes apply the next
+time the daemon starts. Extensions are kept under `~/.browser-use/extensions/`. The managed copy gets
+a pinned key so its extension id stays the same.
+
+### Sign in once
+
+Launch mode keeps its browser profile in `~/.browser-use/profile`, and extension state (including an
+extension's own sign-in) lives there with it. If an extension needs you to sign in, do it once in a
+visible window: set `BROWSER_USE_HEADLESS=0` in the MCP server environment, run `browseruse-mcp stop`,
+restart your MCP client, sign in to the extension and to any sites you need, then switch back to
+headless. The profile is separate from your everyday browser, so your own logins and extension
+accounts are not available to it. Whether a given extension keeps its sign-in across restarts is up
+to the extension; check yours.
+
+### Tools
+
+- `browser_extensions` lists the loaded extensions with id, name, version, and whether each has a
+  popup, an options page or a DevTools page.
+- `browser_devtools_open` opens DevTools for a page tab. With `panel` (a panel's name as DevTools
+  shows it) it returns a new tab id for that panel; without it, the DevTools window itself.
+- `browser_extension_open` opens an extension's `popup`, `options` page or another page (`path` inside
+  the extension) and returns a tab id.
+
+The returned tabs appear in `browser_tabs` with a `kind` (`devtools_panel`, `extension_popup` or
+`extension_page`), the extension's `extensionId`, and a `parentTabId` where there is one. Closing the
+page a panel belongs to closes the panel too.
+
+### Limits and things to know
+
+- **Guest profile.** Extensions are ignored with `BROWSER_USE_PROFILE=guest`; the tools report
+  `UNSUPPORTED_CAPABILITY` and `doctor` warns.
+- **Site access.** Extensions get the permissions their manifest requests, like in any browser.
+  Permissions an extension lists as optional (`optional_host_permissions`) stay off unless you pass
+  `--grant-site-access` to `extensions add`, which makes them required in the managed copy so the
+  extension can use them without a prompt that nobody can answer.
+- **A debugging port is open while extensions are enabled.** Extension control needs a CDP debugging
+  port on `127.0.0.1` (random port, loopback only, never reachable from other machines). While at
+  least one extension is enabled, any process running on your machine can connect to it and control
+  that browser and read everything in it, including its logged-in sessions. With no enabled
+  extensions the browser is started exactly as before, with no port.
+- **Extensions are third-party code** running with access to the sites the agent visits. Only add ones
+  you trust.
+- **Verified on Chromium on Linux.** Branded Google Chrome 137 and later ignores the flag used to load
+  extensions; use Chromium or Chrome for Testing. Edge, Brave, macOS and Windows have not been tried.
+- **Visible windows.** With `BROWSER_USE_HEADLESS=0`, opening a popup needs the browser window to have
+  focus; on Wayland desktops you may need to click the window once. Headless mode does not have this
+  problem.
+- **First-run pages, terms and upsell dialogs** that an extension opens are not handled for you:
+  accepting a third party's terms or signing up for an account is your decision, so do it yourself in
+  a visible window.
+- **Popups close themselves** when the browser decides they lost focus. The tab then disappears from
+  `browser_tabs`; open it again.
+
 ## Security model
 
 - The daemon listens on `127.0.0.1` only and accepts WebSocket connections solely from the pinned
@@ -148,6 +235,8 @@ Things worth knowing:
 - The extension sends only allowlisted CDP methods, each with validated parameters; cookie and storage
   access is limited to the connected tab's site.
 - Cookie values are never returned. Network capture caps body sizes and redacts `Set-Cookie`.
+- Extension control (launch mode only) opens a loopback debugging port while extensions are enabled;
+  see [Controlling extensions](#controlling-extensions-launch-mode-only) for what that means.
 - The local IPC socket and the state directory (`~/.browser-use`) are owner-only. Anything running as
   your user can talk to the daemon, so treat it like any local credential file. See the design notes
   for the trust model.
@@ -162,6 +251,7 @@ browseruse-mcp status [--json]   # daemon, extension and connected tabs
 browseruse-mcp doctor            # diagnose setup problems and suggest fixes
 browseruse-mcp pair [--reset]    # print a pairing code (--reset issues a new token)
 browseruse-mcp stop              # stop the background daemon
+browseruse-mcp extensions <cmd>  # manage extensions for launch mode (add, list, remove, enable, disable)
 browseruse-mcp daemon            # run the daemon in the foreground
 ```
 
@@ -169,15 +259,16 @@ From a source checkout, run these as `node packages/server/dist/cli.js <command>
 
 ## Configuration
 
-| Variable                   | Default          | Purpose                                                        |
-| -------------------------- | ---------------- | -------------------------------------------------------------- |
-| `BROWSER_USE_HOME`         | `~/.browser-use` | State directory: token, log, lock, IPC socket                  |
-| `BROWSER_USE_PORT`         | `38241`          | Loopback port for the extension connection                     |
-| `BROWSER_USE_MODE`         | `extension`      | `extension`, `headless`, or `auto`                             |
-| `BROWSER_USE_PROFILE`      | `default`        | Dedicated persistent profile (`default`) or disposable `guest` |
-| `BROWSER_USE_CHROME_PATH`  | auto-discovered  | Optional path to a local Chrome/Chromium/Edge/Brave executable |
-| `BROWSER_USE_POINTER`      | on               | Set to `0` to disable the pointer overlay                      |
-| `BROWSER_USE_EXTENSION_ID` | pinned ID        | Override the allowed extension ID (development builds only)    |
+| Variable                   | Default          | Purpose                                                                             |
+| -------------------------- | ---------------- | ----------------------------------------------------------------------------------- |
+| `BROWSER_USE_HOME`         | `~/.browser-use` | State directory: token, log, lock, IPC socket                                       |
+| `BROWSER_USE_PORT`         | `38241`          | Loopback port for the extension connection                                          |
+| `BROWSER_USE_MODE`         | `extension`      | `extension`, `headless`, or `auto`                                                  |
+| `BROWSER_USE_PROFILE`      | `default`        | Dedicated persistent profile (`default`) or disposable `guest`                      |
+| `BROWSER_USE_HEADLESS`     | `1`              | Launch mode only: `0` opens a visible browser window; must match the running daemon |
+| `BROWSER_USE_CHROME_PATH`  | auto-discovered  | Optional path to a local Chrome/Chromium/Edge/Brave executable                      |
+| `BROWSER_USE_POINTER`      | on               | Set to `0` to disable the pointer overlay                                           |
+| `BROWSER_USE_EXTENSION_ID` | pinned ID        | Override the allowed extension ID (development builds only)                         |
 
 If you change the port, set the same port in the extension (`chrome.storage.local` key `port`).
 The daemon log is `~/.browser-use/daemon.log`.

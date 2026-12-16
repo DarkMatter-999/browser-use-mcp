@@ -19,7 +19,7 @@ export const tabTools = [
     name: "browser_tabs",
     title: "List tabs",
     description:
-      "List the tabs Browser Use controls, with id, url, title and any pending JavaScript dialog.",
+      "List the tabs Browser Use controls, with id, url, title and any pending JavaScript dialog. Extension surfaces (DevTools panels, popups, extension pages; launch mode) also carry kind, extensionId and, for panels, parentTabId.",
     inputShape: {},
     // Ask the daemon rather than the cached list: the request reconnects (and autostarts the
     // daemon) if it went away, so the answer reflects the current daemon, not a dead one.

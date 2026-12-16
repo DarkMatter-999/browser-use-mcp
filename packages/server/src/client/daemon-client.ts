@@ -8,6 +8,8 @@ import {
   type DownloadInfo,
   daemonStatusSchema,
   downloadInfoSchema,
+  type ExtensionInfo,
+  extensionInfoSchema,
   type IpcClientMessage,
   type JsonObject,
   type JsonValue,
@@ -220,6 +222,35 @@ export class DaemonClient {
     return this.#request({ type: "sendCommand", tabId, method, params, timeoutMs });
   }
 
+  async listExtensions(): Promise<ExtensionInfo[]> {
+    return z.array(extensionInfoSchema).parse(await this.#request({ type: "listExtensions" }));
+  }
+
+  async openDevTools(tabId: number, panel?: string): Promise<number> {
+    const value = await this.#request({
+      type: "openDevTools",
+      tabId,
+      ...(panel === undefined ? {} : { panel }),
+    });
+    return this.#tabIdFrom(value);
+  }
+
+  async openExtension(args: {
+    extensionId: string;
+    kind: "popup" | "options" | "page";
+    path?: string;
+    tabId?: number;
+  }): Promise<number> {
+    return this.#tabIdFrom(await this.#request({ type: "openExtension", ...args }));
+  }
+
+  #tabIdFrom(value: JsonValue): number {
+    if (typeof value !== "number") {
+      throw new BrowserUseError("INTERNAL", "Daemon returned an invalid tab id");
+    }
+    return value;
+  }
+
   async listDownloads(): Promise<DownloadInfo[]> {
     return z.array(downloadInfoSchema).parse(await this.#request({ type: "listDownloads" }));
   }
@@ -347,6 +378,7 @@ export class DaemonClient {
             message.error ??
             (requested.profile !== message.effectiveBrowserConfig.profile ||
             requested.executablePath !== message.effectiveBrowserConfig.executablePath ||
+            (requested.headless ?? true) !== (message.effectiveBrowserConfig.headless ?? true) ||
             (requested.mode !== "auto" && requested.mode !== message.effectiveBrowserConfig.mode)
               ? {
                   code: "CONFIG_MISMATCH" as const,

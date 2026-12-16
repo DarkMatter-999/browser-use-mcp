@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type BrowserContext, chromium, type Page } from "playwright";
 
-const here = fileURLToPath(new URL(".", import.meta.url));
+export const here = fileURLToPath(new URL(".", import.meta.url));
 export const serverDir = resolve(here, "../..");
 export const repoRoot = resolve(serverDir, "../..");
 export const cliPath = join(serverDir, "dist/cli.js");

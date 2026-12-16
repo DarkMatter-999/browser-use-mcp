@@ -1,26 +1,27 @@
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, posix, win32 } from "node:path";
-import {
-  chromium,
-  type BrowserContext,
-  type CDPSession,
-  type Download,
-  type Page,
-} from "playwright-core";
+import { chromium, type BrowserContext, type Download, type Page } from "playwright-core";
 import {
   BrowserUseError,
+  type BackendCapabilities,
   type ConnectedTab,
   type DownloadInfo,
   type JsonObject,
   type JsonValue,
   type PendingDialog,
+  type TabKind,
   jsonValueSchema,
   pendingDialogSchema,
 } from "@browser-use/protocol";
 import type { BrowserProfile } from "../config";
 import { discoverBrowser, type DiscoveredBrowser } from "./browser-discovery";
 import { prepareProfileDirectory } from "./profile-directory";
-import type { BrowserBackend, CdpEventListener } from "./backend";
+import type { BrowserBackend, CdpEventListener, ExtensionOps } from "./backend";
+import { BrowserCdp, readDevToolsEndpoint } from "./browser-cdp";
+import type { CdpSessionLike } from "./cdp-session";
+import { prepareDevToolsPreferences } from "./devtools-preferences";
+import { ExtensionSurfaces } from "./extension-surfaces";
+import type { LoadedExtension } from "../extensions/store";
 
 export interface LaunchBackendOptions {
   profile: BrowserProfile;
@@ -28,6 +29,10 @@ export interface LaunchBackendOptions {
   profileDir: string;
   executablePath?: string;
   downloadDir: string;
+  /** `false` opens a visible window. Defaults to true. */
+  headless?: boolean;
+  /** Enabled extensions to load. Ignored for the guest profile. */
+  extensions?: LoadedExtension[];
 }
 
 type LaunchPersistentContext = (
@@ -38,6 +43,8 @@ type LaunchPersistentContext = (
 export interface LaunchBackendDeps {
   discoverBrowser(): Promise<DiscoveredBrowser>;
   launchPersistentContext: LaunchPersistentContext;
+  /** Connects the raw browser-level CDP client once the launched browser publishes its endpoint. */
+  connectBrowserCdp(profileDir: string): Promise<BrowserCdp>;
   makeGuestProfileDir(persistentProfileDir: string): Promise<string>;
   removeGuestProfileDir(path: string): Promise<void>;
   verifyGuestProfile(
@@ -47,9 +54,27 @@ export interface LaunchBackendDeps {
   ): Promise<boolean>;
 }
 
+/** A non-page tab: a DevTools panel, extension popup or extension page driven over raw CDP. */
+export interface SurfaceInit {
+  kind: Exclude<TabKind, "page">;
+  session: CdpSessionLike;
+  extensionId?: string;
+  parentTabId?: number;
+  url(): string;
+  title(): string;
+  /** Closes the underlying target. Called by `closeTab` and when the parent tab goes away. */
+  close(): Promise<void>;
+}
+
 interface TabSession {
-  page: Page;
-  session: CDPSession;
+  session: CdpSessionLike;
+  page?: Page;
+  surface?: SurfaceInit;
+  /** Set on ordinary pages that show an extension's own page (options, explicit paths). */
+  kind?: TabKind;
+  extensionId?: string;
+  /** Stops the backend's own event listener on a surface session. */
+  release?: () => void;
   title: string;
 }
 
@@ -134,6 +159,8 @@ const defaultDeps = (executablePath?: string): LaunchBackendDeps => ({
     }),
   launchPersistentContext: (userDataDir, options) =>
     chromium.launchPersistentContext(userDataDir, options),
+  connectBrowserCdp: async (profileDir) =>
+    BrowserCdp.connect(await readDevToolsEndpoint(profileDir)),
   makeGuestProfileDir: (profileDir) => mkdtemp(join(dirname(profileDir), "guest-")),
   removeGuestProfileDir: (path) => rm(path, { recursive: true, force: true }),
   verifyGuestProfile,
@@ -141,16 +168,25 @@ const defaultDeps = (executablePath?: string): LaunchBackendDeps => ({
 
 export class LaunchBackend implements BrowserBackend {
   readonly kind = "headless" as const;
-  readonly capabilities = {
-    cdp: true,
-    downloads: true,
-    dialogs: true,
-    fileAccess: true,
-    pointer: true,
-  } as const;
+  get capabilities(): BackendCapabilities {
+    return {
+      cdp: true,
+      downloads: true,
+      dialogs: true,
+      fileAccess: true,
+      pointer: true,
+      extensions: this.#extensions !== undefined,
+    };
+  }
+  get extensions(): ExtensionOps | undefined {
+    return this.#extensions;
+  }
   readonly browser: DiscoveredBrowser;
   readonly browserName: string;
   readonly profile: BrowserProfile;
+  /** Raw browser-level client; present only when extensions are loaded. */
+  readonly cdp: BrowserCdp | undefined;
+  readonly loadedExtensions: LoadedExtension[];
   readonly #context: BrowserContext;
   readonly #deps: LaunchBackendDeps;
   readonly #guestProfileDir: string | undefined;
@@ -165,6 +201,8 @@ export class LaunchBackend implements BrowserBackend {
   readonly #downloads = new Map<number, DownloadInfo>();
   readonly #disconnected: Promise<void>;
   #resolveDisconnected!: () => void;
+  readonly #removing = new Map<number, Promise<void>>();
+  #extensions: ExtensionOps | undefined;
   #nextTabId = 0;
   #downloadSequence = 0;
   #connected = true;
@@ -177,7 +215,11 @@ export class LaunchBackend implements BrowserBackend {
     downloadDir: string,
     deps: LaunchBackendDeps,
     guestProfileDir: string | undefined,
+    cdp: BrowserCdp | undefined,
+    loadedExtensions: LoadedExtension[],
   ) {
+    this.cdp = cdp;
+    this.loadedExtensions = loadedExtensions;
     this.#context = context;
     this.browser = browser;
     this.browserName = browser.browserName;
@@ -209,16 +251,46 @@ export class LaunchBackend implements BrowserBackend {
       profileDir = guestProfileDir;
     }
 
+    const extensions = options.profile === "guest" ? [] : (options.extensions ?? []);
+    const badDir = extensions.find((extension) => extension.dir.includes(","));
+    if (badDir !== undefined) {
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        `Extension directory contains a comma and cannot be loaded: ${badDir.dir}`,
+        {
+          hint: "Chromium separates extension paths with commas; move BROWSER_USE_HOME to a path without one.",
+        },
+      );
+    }
+    const extensionDirs = extensions.map((extension) => extension.dir).join(",");
+
     let launchedContext: BrowserContext | undefined;
+    let cdp: BrowserCdp | undefined;
     try {
       await prepareProfileDirectory(profileDir);
       await mkdir(options.downloadDir, { recursive: true, mode: 0o700 });
+      if (extensions.length > 0) {
+        await prepareDevToolsPreferences(profileDir);
+        // A leftover endpoint file from a crashed run must not be mistaken for this launch's.
+        await rm(join(profileDir, "DevToolsActivePort"), { force: true });
+      }
       try {
         launchedContext = await runtimeDeps.launchPersistentContext(profileDir, {
           executablePath: browser.executablePath,
-          headless: true,
+          headless: options.headless ?? true,
           acceptDownloads: true,
-          args: options.profile === "guest" ? ["--guest"] : [],
+          ...(extensions.length > 0 ? { ignoreDefaultArgs: ["--disable-extensions"] } : {}),
+          args:
+            options.profile === "guest"
+              ? ["--guest"]
+              : extensions.length > 0
+                ? [
+                    `--disable-extensions-except=${extensionDirs}`,
+                    `--load-extension=${extensionDirs}`,
+                    "--remote-debugging-port=0",
+                    "--window-size=1600,1000",
+                  ]
+                : [],
         });
       } catch (error) {
         if (options.profile === "guest") throw unsupportedGuestSession(error);
@@ -230,6 +302,20 @@ export class LaunchBackend implements BrowserBackend {
       ) {
         throw unsupportedGuestSession();
       }
+      if (extensions.length > 0) {
+        try {
+          cdp = await runtimeDeps.connectBrowserCdp(profileDir);
+        } catch (error) {
+          throw new BrowserUseError(
+            "INTERNAL",
+            "Could not connect to the browser's debugging port, which extension control needs",
+            {
+              hint: "Disable the extensions (browseruse-mcp extensions disable <name>) and restart the daemon, or check the daemon log.",
+              cause: error,
+            },
+          );
+        }
+      }
       const backend = new LaunchBackend(
         launchedContext,
         browser,
@@ -237,10 +323,16 @@ export class LaunchBackend implements BrowserBackend {
         options.downloadDir,
         runtimeDeps,
         guestProfileDir,
+        cdp,
+        extensions,
       );
       await Promise.all(launchedContext.pages().map((page) => backend.#registerPage(page)));
+      if (cdp) {
+        backend.setExtensionOps(new ExtensionSurfaces({ backend, cdp, extensions }));
+      }
       return backend;
     } catch (error) {
+      await cdp?.close().catch(() => undefined);
       if (launchedContext) await launchedContext.close().catch(() => undefined);
       if (guestProfileDir)
         await runtimeDeps.removeGuestProfileDir(guestProfileDir).catch(() => undefined);
@@ -255,10 +347,17 @@ export class LaunchBackend implements BrowserBackend {
   listTabs(): ConnectedTab[] {
     return [...this.#tabs.entries()].map(([tabId, tab]) => {
       const pendingDialog = this.#dialogs.get(tabId);
+      const { surface } = tab;
+      const kind = surface?.kind ?? tab.kind;
+      const extensionId = surface?.extensionId ?? tab.extensionId;
+      const currentUrl = surface ? surface.url() : (tab.page?.url() ?? "");
       return {
         tabId,
-        url: tab.page.url() || "about:blank",
-        title: tab.title,
+        url: currentUrl === "" ? "about:blank" : currentUrl,
+        title: surface ? surface.title() : tab.title,
+        ...(kind === undefined ? {} : { kind }),
+        ...(extensionId === undefined ? {} : { extensionId }),
+        ...(surface?.parentTabId === undefined ? {} : { parentTabId: surface.parentTabId }),
         ...(pendingDialog === undefined ? {} : { pendingDialog }),
       };
     });
@@ -283,7 +382,93 @@ export class LaunchBackend implements BrowserBackend {
     this.#requireConnected();
     const tab = this.#tabs.get(tabId);
     if (!tab) throw new BrowserUseError("TAB_NOT_CONNECTED", `Tab ${tabId} is not connected`);
-    await tab.page.close();
+    if (tab.surface) {
+      await tab.surface.close();
+      await this.#removeTab(tabId);
+      return;
+    }
+    await tab.page?.close();
+    await this.#removeTab(tabId);
+  }
+
+  /** Brings a page tab to the front (needed before opening a popup in a window). */
+  async activate(tabId: number): Promise<void> {
+    this.#requireConnected();
+    const tab = this.#tabs.get(tabId);
+    if (!tab) throw new BrowserUseError("TAB_NOT_CONNECTED", `Tab ${tabId} is not connected`);
+    await tab.page?.bringToFront();
+  }
+
+  /** Opens one of an extension's own pages in a normal tab and tags it with the extension id. */
+  async openExtensionPage(
+    url: string,
+    extensionId: string,
+    options: { fresh?: boolean } = {},
+  ): Promise<number> {
+    this.#requireConnected();
+    if (options.fresh !== true) {
+      const existing = this.listTabs().find(
+        (tab) =>
+          tab.kind === "extension_page" && tab.extensionId === extensionId && tab.url === url,
+      );
+      if (existing) return existing.tabId;
+    }
+    const page = await this.#context.newPage();
+    const tabId = await this.#registerPage(page);
+    const tab = this.#tabs.get(tabId);
+    if (tab) {
+      tab.kind = "extension_page";
+      tab.extensionId = extensionId;
+    }
+    try {
+      await page.goto(url);
+    } catch (error) {
+      await page.close().catch(() => undefined);
+      await this.#removeTab(tabId);
+      throw new BrowserUseError("INVALID_ARGUMENT", `Could not open ${url}`, {
+        hint: "Check that the file exists inside the extension.",
+        cause: error,
+      });
+    }
+    if (tab) tab.title = await page.title().catch(() => "");
+    this.#emitTabs();
+    return tabId;
+  }
+
+  /** Installs extension operations; flips `capabilities.extensions` on. */
+  setExtensionOps(ops: ExtensionOps): void {
+    this.#extensions = ops;
+  }
+
+  /** Adds a DevTools panel, popup or extension page to the tab list. Returns its `tabId`. */
+  registerSurface(init: SurfaceInit): number {
+    this.#requireConnected();
+    if (init.parentTabId !== undefined && !this.#tabs.has(init.parentTabId)) {
+      throw new BrowserUseError(
+        "TAB_NOT_CONNECTED",
+        `Parent tab ${init.parentTabId} is not connected`,
+      );
+    }
+    const tabId = ++this.#nextTabId;
+    const onEvent = (event: { method: string; params?: object }): void => {
+      this.#onPageEvent(tabId, event);
+    };
+    init.session.on("event", onEvent);
+    this.#tabs.set(tabId, {
+      session: init.session,
+      surface: init,
+      release: () => {
+        init.session.off("event", onEvent);
+      },
+      title: "",
+    });
+    this.#emitTabs();
+    return tabId;
+  }
+
+  /** Forgets a surface that is already gone (or being closed). Does not call `close()`. */
+  async unregisterSurface(tabId: number): Promise<void> {
+    if (this.#tabs.get(tabId)?.surface === undefined) return;
     await this.#removeTab(tabId);
   }
 
@@ -325,7 +510,7 @@ export class LaunchBackend implements BrowserBackend {
     });
     try {
       const result = await Promise.race([
-        tab.session.send(method as never, params as never),
+        tab.session.send(method, params),
         timed,
         dialogPromise,
         this.#disconnected.then(() => {
@@ -379,6 +564,7 @@ export class LaunchBackend implements BrowserBackend {
     if (this.#closePromise) return this.#closePromise;
     this.#closePromise = (async () => {
       this.#markDisconnected();
+      await this.cdp?.close().catch(() => undefined);
       await this.#context.close().catch(() => undefined);
       if (this.#guestProfileDir) {
         await this.#deps.removeGuestProfileDir(this.#guestProfileDir).catch(() => undefined);
@@ -393,7 +579,11 @@ export class LaunchBackend implements BrowserBackend {
     const pending = (async () => {
       const session = await this.#context.newCDPSession(page);
       const tabId = ++this.#nextTabId;
-      this.#tabs.set(tabId, { page, session, title: await page.title().catch(() => "") });
+      this.#tabs.set(tabId, {
+        page,
+        session: session,
+        title: await page.title().catch(() => ""),
+      });
       session.on("event", (event) => {
         this.#onPageEvent(tabId, event);
       });
@@ -453,9 +643,22 @@ export class LaunchBackend implements BrowserBackend {
     this.#emitDownloads();
   }
 
-  async #removeTab(tabId: number): Promise<void> {
+  #removeTab(tabId: number): Promise<void> {
+    const inProgress = this.#removing.get(tabId);
+    if (inProgress) return inProgress;
+    if (!this.#tabs.has(tabId)) return Promise.resolve();
+    // The tab leaves `#tabs` synchronously; the promise covers detaching and removing its surfaces.
+    const removal = this.#finishRemoval(tabId).finally(() => {
+      this.#removing.delete(tabId);
+    });
+    this.#removing.set(tabId, removal);
+    return removal;
+  }
+
+  async #finishRemoval(tabId: number): Promise<void> {
     const tab = this.#tabs.get(tabId);
     if (!tab) return;
+    tab.release?.();
     const error = new BrowserUseError(
       "BRIDGE_DISCONNECTED",
       `Tab ${tabId} closed while a command was pending`,
@@ -467,6 +670,12 @@ export class LaunchBackend implements BrowserBackend {
     await tab.session.detach().catch(() => undefined);
     for (const listener of this.#removedListeners) listener(tabId);
     this.#emitTabs();
+    // Surfaces die with the tab they were opened from.
+    for (const [childId, child] of [...this.#tabs]) {
+      if (child.surface?.parentTabId !== tabId) continue;
+      await child.surface.close().catch(() => undefined);
+      await this.#removeTab(childId);
+    }
   }
 
   #emitTabs(): void {
@@ -524,6 +733,7 @@ export class LaunchBackend implements BrowserBackend {
       this.#rejectPendingCommands(tabId, this.#disconnectedError());
       this.#tabs.delete(tabId);
       this.#dialogs.delete(tabId);
+      tab.release?.();
       void tab.session.detach().catch(() => undefined);
       for (const listener of this.#removedListeners) listener(tabId);
     }

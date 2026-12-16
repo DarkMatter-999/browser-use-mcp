@@ -24,6 +24,14 @@ export const navigableUrl = z.url().refine((value) => {
   return protocol === "http:" || protocol === "https:" || value === "about:blank";
 }, "Only http, https and about:blank URLs can be opened");
 
+export const tabKindSchema = z.enum([
+  "page",
+  "devtools_panel",
+  "extension_popup",
+  "extension_page",
+]);
+export type TabKind = z.infer<typeof tabKindSchema>;
+
 export const connectedTabSchema = z.object({
   tabId,
   url: z.string().min(1),
@@ -31,6 +39,13 @@ export const connectedTabSchema = z.object({
   active: z.boolean().optional(),
   autoConnected: z.boolean().optional(),
   pendingDialog: pendingDialogSchema.optional(),
+  /** Set only for extension surfaces (DevTools panels, popups, extension pages). */
+  kind: tabKindSchema.optional(),
+  extensionId: z
+    .string()
+    .regex(/^[a-p]{32}$/)
+    .optional(),
+  parentTabId: tabId.optional(),
 });
 export type ConnectedTab = z.infer<typeof connectedTabSchema>;
 

@@ -1,10 +1,17 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserContext } from "playwright-core";
-import { LaunchBackend, type LaunchBackendDeps } from "../src/daemon/launch-backend";
+import type { ExtensionOps } from "../src/daemon/backend";
+import type { BrowserCdp } from "../src/daemon/browser-cdp";
+import type { LoadedExtension } from "../src/extensions/store";
+import {
+  LaunchBackend,
+  type LaunchBackendDeps,
+  type SurfaceInit,
+} from "../src/daemon/launch-backend";
 
 class FakeSession extends EventEmitter {
   readonly commands: { method: string; params: Record<string, unknown> }[] = [];
@@ -87,7 +94,11 @@ describe("LaunchBackend", () => {
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  async function createFixture(profile: "default" | "guest" = "default") {
+  async function createFixture(
+    profile: "default" | "guest" = "default",
+    extra: Partial<Parameters<typeof LaunchBackend.create>[0]> = {},
+    extraDeps: Partial<LaunchBackendDeps> = {},
+  ) {
     const home = await mkdtemp(join(tmpdir(), "bu-launch-test-"));
     tempDirs.push(home);
     const context = new FakeContext();
@@ -108,6 +119,7 @@ describe("LaunchBackend", () => {
         profileDir: join(home, "profile"),
         executablePath: "/usr/bin/chromium",
         downloadDir: join(home, "downloads"),
+        ...extra,
       },
       {
         discoverBrowser: () =>
@@ -118,6 +130,7 @@ describe("LaunchBackend", () => {
         launchPersistentContext,
         makeGuestProfileDir: () => Promise.resolve(join(home, "guest-session")),
         verifyGuestProfile: () => Promise.resolve(true),
+        ...extraDeps,
       },
     );
     return { backend, context, launchCalls, home };
@@ -360,5 +373,395 @@ describe("LaunchBackend", () => {
 
     await expect(pending).rejects.toMatchObject({ code: "BRIDGE_DISCONNECTED" });
     await backend.close();
+  });
+
+  describe("surfaces", () => {
+    function makeSurface(overrides: Partial<SurfaceInit> = {}) {
+      const session = new FakeSession();
+      const closed: number[] = [];
+      const init: SurfaceInit = {
+        kind: "extension_page",
+        session,
+        extensionId: "abcdefghijklmnopabcdefghijklmnop",
+        url: () => "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html",
+        title: () => "Ext page",
+        close: () => {
+          closed.push(1);
+          return Promise.resolve();
+        },
+        ...overrides,
+      };
+      return { init, session, closed };
+    }
+
+    it("lists a registered surface with kind, extensionId and parentTabId, and leaves pages untouched", async () => {
+      const { backend } = await createFixture();
+      const pageTab = backend.listTabs()[0];
+      if (!pageTab) throw new Error("Expected a page tab");
+      const { init } = makeSurface({ kind: "devtools_panel", parentTabId: pageTab.tabId });
+      const surfaceId = backend.registerSurface(init);
+
+      const tabs = backend.listTabs();
+      expect(tabs.find((tab) => tab.tabId === surfaceId)).toEqual({
+        tabId: surfaceId,
+        url: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html",
+        title: "Ext page",
+        kind: "devtools_panel",
+        extensionId: "abcdefghijklmnopabcdefghijklmnop",
+        parentTabId: pageTab.tabId,
+      });
+      const page = tabs.find((tab) => tab.tabId === pageTab.tabId);
+      expect(Object.keys(page ?? {}).sort()).toEqual(["tabId", "title", "url"]);
+      await backend.close();
+    });
+
+    it("omits extensionId and parentTabId when the surface has none", async () => {
+      const { backend } = await createFixture();
+      const { init } = makeSurface();
+      delete (init as { extensionId?: string }).extensionId;
+      const id = backend.registerSurface(init);
+      expect(backend.listTabs().find((tab) => tab.tabId === id)).toEqual({
+        tabId: id,
+        url: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html",
+        title: "Ext page",
+        kind: "extension_page",
+      });
+      await backend.close();
+    });
+
+    it("notifies tab listeners when a surface is registered and unregistered", async () => {
+      const { backend } = await createFixture();
+      const counts: number[] = [];
+      const removed: number[] = [];
+      backend.onTabsChanged((tabs) => counts.push(tabs.length));
+      backend.onTabRemoved((id) => removed.push(id));
+      const { init, session } = makeSurface();
+      const id = backend.registerSurface(init);
+      await backend.unregisterSurface(id);
+      expect(counts).toEqual([2, 1]);
+      expect(removed).toEqual([id]);
+      expect(session.listenerCount("event")).toBe(0);
+      await backend.close();
+    });
+
+    it("sends commands to the surface session and delivers its events", async () => {
+      const { backend } = await createFixture();
+      const { init, session } = makeSurface();
+      const id = backend.registerSurface(init);
+      await expect(
+        backend.sendCommand(id, "Runtime.evaluate", { expression: "1" }, 1000),
+      ).resolves.toEqual({
+        ok: true,
+      });
+      expect(session.commands).toEqual([
+        { method: "Runtime.evaluate", params: { expression: "1" } },
+      ]);
+      const seen: string[] = [];
+      const stop = backend.subscribe(id, (method) => seen.push(method));
+      session.emit("event", { method: "Runtime.consoleAPICalled", params: {} });
+      stop();
+      session.emit("event", { method: "Runtime.exceptionThrown", params: {} });
+      expect(seen).toEqual(["Runtime.consoleAPICalled"]);
+      await backend.close();
+    });
+
+    it("closing the parent tab removes its surfaces, closes them and rejects in-flight commands", async () => {
+      const { backend } = await createFixture();
+      const parentId = backend.listTabs()[0]?.tabId;
+      if (parentId === undefined) throw new Error("Expected a page tab");
+      const { init, session, closed } = makeSurface({ parentTabId: parentId });
+      const id = backend.registerSurface(init);
+      session.send = () => new Promise<never>(() => undefined);
+      const removed: number[] = [];
+      backend.onTabRemoved((tabId) => removed.push(tabId));
+      const pending = backend.sendCommand(id, "Runtime.evaluate", { expression: "1" }, 60_000);
+
+      await backend.closeTab(parentId);
+
+      await expect(pending).rejects.toMatchObject({ code: "BRIDGE_DISCONNECTED" });
+      expect(closed).toHaveLength(1);
+      expect(backend.listTabs().some((tab) => tab.tabId === id)).toBe(false);
+      expect(removed).toContain(id);
+      expect(removed).toContain(parentId);
+      await expect(backend.sendCommand(id, "Runtime.evaluate", {}, 1000)).rejects.toMatchObject({
+        code: "TAB_NOT_CONNECTED",
+      });
+      await backend.close();
+    });
+
+    it("a failing surface close() on parent removal does not stop the cleanup", async () => {
+      const { backend } = await createFixture();
+      const parentId = backend.listTabs()[0]?.tabId;
+      if (parentId === undefined) throw new Error("Expected a page tab");
+      const { init } = makeSurface({
+        parentTabId: parentId,
+        close: () => Promise.reject(new Error("target already gone")),
+      });
+      const id = backend.registerSurface(init);
+      await backend.closeTab(parentId);
+      expect(backend.listTabs().some((tab) => tab.tabId === id)).toBe(false);
+      await backend.close();
+    });
+
+    it("closeTab on a surface calls its close() then unregisters it, leaving the parent open", async () => {
+      const { backend } = await createFixture();
+      const parentId = backend.listTabs()[0]?.tabId;
+      if (parentId === undefined) throw new Error("Expected a page tab");
+      const { init, closed } = makeSurface({ parentTabId: parentId });
+      const id = backend.registerSurface(init);
+      await backend.closeTab(id);
+      expect(closed).toHaveLength(1);
+      expect(backend.listTabs().map((tab) => tab.tabId)).toEqual([parentId]);
+      await backend.close();
+    });
+
+    it("refuses to register a surface under a parent that is not a connected tab", async () => {
+      const { backend } = await createFixture();
+      const { init } = makeSurface({ parentTabId: 999 });
+      expect(() => backend.registerSurface(init)).toThrow(/999/);
+      await backend.close();
+    });
+
+    it("unregisterSurface is a no-op for an unknown id", async () => {
+      const { backend } = await createFixture();
+      await expect(backend.unregisterSurface(12345)).resolves.toBeUndefined();
+      await backend.close();
+    });
+
+    it("a closed browser rejects surface commands too", async () => {
+      const { backend, context } = await createFixture();
+      const { init, session } = makeSurface();
+      const id = backend.registerSurface(init);
+      session.send = () => new Promise<never>(() => undefined);
+      const pending = backend.sendCommand(id, "Runtime.evaluate", {}, 60_000);
+      context.emit("close");
+      await expect(pending).rejects.toMatchObject({ code: "BRIDGE_DISCONNECTED" });
+      await backend.close();
+    });
+
+    it("a JavaScript dialog on a surface is tracked like on a page", async () => {
+      const { backend } = await createFixture();
+      const { init, session } = makeSurface();
+      const id = backend.registerSurface(init);
+      session.emit("event", {
+        method: "Page.javascriptDialogOpening",
+        params: { type: "alert", message: "hi", url: "chrome-extension://x/p.html" },
+      });
+      expect(backend.listTabs().find((tab) => tab.tabId === id)?.pendingDialog).toMatchObject({
+        type: "alert",
+      });
+      await expect(backend.sendCommand(id, "Runtime.evaluate", {}, 1000)).rejects.toMatchObject({
+        code: "DIALOG_OPEN",
+      });
+      await backend.close();
+    });
+  });
+
+  describe("extension capability", () => {
+    const ops: ExtensionOps = {
+      listExtensions: () => Promise.resolve([]),
+      openDevTools: () => Promise.resolve(1),
+      openExtension: () => Promise.resolve(1),
+    };
+
+    it("is off by default and on once extension operations are installed", async () => {
+      const { backend } = await createFixture();
+      expect(backend.extensions).toBeUndefined();
+      expect(backend.capabilities.extensions).toBe(false);
+      backend.setExtensionOps(ops);
+      expect(backend.extensions).toBe(ops);
+      expect(backend.capabilities.extensions).toBe(true);
+      expect(backend.capabilities).toMatchObject({ cdp: true, pointer: true, fileAccess: true });
+      await backend.close();
+    });
+  });
+
+  describe("launch wiring", () => {
+    const ext = (name: string): LoadedExtension => ({
+      id: "abcdefghijklmnopabcdefghijklmnop",
+      name,
+      version: "1.0.0",
+      dir: `/ext/${name}`,
+      grantSiteAccess: false,
+    });
+
+    function fakeCdp() {
+      const closed: number[] = [];
+      const cdp = {
+        close: () => {
+          closed.push(1);
+          return Promise.resolve();
+        },
+        closed: new Promise<void>(() => undefined),
+      } as unknown as BrowserCdp;
+      return { cdp, closed };
+    }
+
+    it("adds extension arguments, the debugging port and ignoreDefaultArgs only when extensions are enabled", async () => {
+      const { cdp } = fakeCdp();
+      const { backend, launchCalls } = await createFixture(
+        "default",
+        { extensions: [ext("one"), ext("two")] },
+        { connectBrowserCdp: () => Promise.resolve(cdp) },
+      );
+      const options = launchCalls[0]?.options;
+      expect(options?.ignoreDefaultArgs).toEqual(["--disable-extensions"]);
+      expect(options?.args).toEqual([
+        "--disable-extensions-except=/ext/one,/ext/two",
+        "--load-extension=/ext/one,/ext/two",
+        "--remote-debugging-port=0",
+        "--window-size=1600,1000",
+      ]);
+      expect(backend.loadedExtensions.map((item) => item.name)).toEqual(["one", "two"]);
+      await backend.close();
+    });
+
+    it("without extensions the launch options are exactly the defaults", async () => {
+      let connected = 0;
+      const { backend, launchCalls } = await createFixture(
+        "default",
+        { extensions: [] },
+        {
+          connectBrowserCdp: () => {
+            connected += 1;
+            return Promise.reject(new Error("must not connect"));
+          },
+        },
+      );
+      const options = launchCalls[0]?.options;
+      expect(options?.args).toEqual([]);
+      expect(options).not.toHaveProperty("ignoreDefaultArgs");
+      expect(JSON.stringify(options)).not.toContain("remote-debugging-port");
+      expect(JSON.stringify(options)).not.toContain("load-extension");
+      expect(connected).toBe(0);
+      expect(backend.cdp).toBeUndefined();
+      expect(backend.loadedExtensions).toEqual([]);
+      expect(backend.capabilities.extensions).toBe(false);
+      await backend.close();
+    });
+
+    it("passes headless through, defaulting to true", async () => {
+      const visible = await createFixture("default", { headless: false });
+      expect(visible.launchCalls[0]?.options?.headless).toBe(false);
+      await visible.backend.close();
+      const hidden = await createFixture("default", { headless: true });
+      expect(hidden.launchCalls[0]?.options?.headless).toBe(true);
+      await hidden.backend.close();
+    });
+
+    it("connects the raw browser client once, exposes it and closes it with the backend", async () => {
+      const { cdp, closed } = fakeCdp();
+      const profiles: string[] = [];
+      const { backend, home } = await createFixture(
+        "default",
+        { extensions: [ext("one")] },
+        {
+          connectBrowserCdp: (profileDir) => {
+            profiles.push(profileDir);
+            return Promise.resolve(cdp);
+          },
+        },
+      );
+      expect(profiles).toEqual([join(home, "profile")]);
+      expect(backend.cdp).toBe(cdp);
+      await backend.close();
+      await backend.close();
+      expect(closed).toHaveLength(1);
+    });
+
+    it("refuses to launch when an extension directory contains a comma", async () => {
+      await expect(
+        createFixture(
+          "default",
+          { extensions: [ext("one"), { ...ext("two"), dir: "/tmp/a,b" }] },
+          {},
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    });
+
+    it("never gives extension arguments to a guest profile, even when extensions are passed", async () => {
+      const { backend, launchCalls } = await createFixture(
+        "guest",
+        { extensions: [ext("one")] },
+        { connectBrowserCdp: () => Promise.reject(new Error("must not connect")) },
+      );
+      expect(launchCalls[0]?.options?.args).toEqual(["--guest"]);
+      expect(launchCalls[0]?.options).not.toHaveProperty("ignoreDefaultArgs");
+      expect(backend.loadedExtensions).toEqual([]);
+      expect(backend.cdp).toBeUndefined();
+      await backend.close();
+    });
+
+    it("sets the DevTools dock preference and clears a stale DevToolsActivePort before launching", async () => {
+      const { cdp } = fakeCdp();
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-stale-"));
+      tempDirs.push(home);
+      const profileDir = join(home, "profile");
+      await mkdir(profileDir, { recursive: true });
+      await writeFile(join(profileDir, "DevToolsActivePort"), "1\n/devtools/browser/stale\n");
+      let portAtLaunch: string | undefined = "unset";
+      const context = new FakeContext();
+      const backend = await LaunchBackend.create(
+        {
+          profile: "default",
+          profileDir,
+          executablePath: "/usr/bin/chromium",
+          downloadDir: join(home, "downloads"),
+          extensions: [ext("one")],
+        },
+        {
+          discoverBrowser: () =>
+            Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+          launchPersistentContext: async () => {
+            portAtLaunch = await readFile(join(profileDir, "DevToolsActivePort"), "utf8").catch(
+              () => undefined,
+            );
+            return context as unknown as BrowserContext;
+          },
+          connectBrowserCdp: () => Promise.resolve(cdp),
+        },
+      );
+      expect(portAtLaunch).toBeUndefined();
+      const prefs = JSON.parse(
+        await readFile(join(profileDir, "Default", "Preferences"), "utf8"),
+      ) as unknown;
+      expect(prefs).toEqual({ devtools: { preferences: { currentDockState: '"bottom"' } } });
+      await backend.close();
+    });
+
+    it("does not touch the profile preferences when no extension is enabled", async () => {
+      const { backend, home } = await createFixture("default", { extensions: [] });
+      await expect(
+        readFile(join(home, "profile", "Default", "Preferences"), "utf8"),
+      ).rejects.toThrow();
+      await backend.close();
+    });
+
+    it("fails start-up with a clear error and closes the browser when the debugging endpoint is unreachable", async () => {
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-fail-"));
+      tempDirs.push(home);
+      const context = new FakeContext();
+      await expect(
+        LaunchBackend.create(
+          {
+            profile: "default",
+            profileDir: join(home, "profile"),
+            executablePath: "/usr/bin/chromium",
+            downloadDir: join(home, "downloads"),
+            extensions: [ext("one")],
+          },
+          {
+            discoverBrowser: () =>
+              Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+            launchPersistentContext: () => Promise.resolve(context as unknown as BrowserContext),
+            connectBrowserCdp: () => Promise.reject(new Error("no endpoint")),
+          },
+        ),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("extension") as string,
+        hint: expect.stringContaining("extensions disable") as string,
+      });
+      expect(context.closed).toBe(true);
+    });
   });
 });

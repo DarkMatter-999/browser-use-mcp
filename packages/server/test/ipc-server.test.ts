@@ -76,6 +76,38 @@ describe("IpcServer", () => {
     c.socket.destroy();
   });
 
+  it("rejects a client that asks for a visible window from a headless-default daemon", async () => {
+    daemon = await startInProcessDaemon();
+    const c = open(daemon.paths.ipcEndpoint);
+    c.send({
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      clientVersion: "0.0.1",
+      browserConfig: { mode: "extension", profile: "default", headless: false },
+    });
+
+    expect(await c.next((m) => m.type === "helloAck")).toMatchObject({
+      error: { code: "CONFIG_MISMATCH" },
+    });
+    c.socket.destroy();
+  });
+
+  it("accepts a client that omits headless against a daemon that omits it", async () => {
+    daemon = await startInProcessDaemon();
+    const c = open(daemon.paths.ipcEndpoint);
+    c.send({
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      clientVersion: "0.0.1",
+      browserConfig: { mode: "extension", profile: "default" },
+    });
+
+    const ack = await c.next((m) => m.type === "helloAck");
+    expect(ack).not.toHaveProperty("error");
+    expect(ack).toMatchObject({ effectiveBrowserConfig: { mode: "extension" } });
+    c.socket.destroy();
+  });
+
   it("reports backend mode and capabilities in status", async () => {
     daemon = await startInProcessDaemon();
     const c = open(daemon.paths.ipcEndpoint);
@@ -321,5 +353,111 @@ describe("IpcServer", () => {
     await c.next((m) => m.type === "helloAck");
     c.socket.write("x".repeat(9 * 1024 * 1024));
     await new Promise((resolve) => c.socket.once("close", resolve));
+  });
+
+  describe("extension control", () => {
+    const ID = "abcdefghijklmnopabcdefghijklmnop";
+    const backendOf = () => {
+      if (!daemon) throw new Error("daemon not started");
+      return daemon.backend;
+    };
+
+    async function greeted() {
+      daemon = await startInProcessDaemon("1.0.0", { backendKind: "headless" });
+      const c = open(daemon.paths.ipcEndpoint);
+      c.send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientVersion: "0.0.1" });
+      await c.next((m) => m.type === "helloAck");
+      return c;
+    }
+
+    const requests: Record<string, unknown>[] = [
+      { type: "listExtensions", id: 1 },
+      { type: "openDevTools", id: 2, tabId: 3, panel: "Elements" },
+      { type: "openExtension", id: 3, extensionId: ID, kind: "options" },
+    ];
+
+    it("answers UNSUPPORTED_CAPABILITY when the backend has no extension control", async () => {
+      const c = await greeted();
+      for (const request of requests) c.send(request);
+      for (const request of requests) {
+        expect(await c.next((m) => m.id === request.id)).toMatchObject({
+          type: "failure",
+          error: {
+            code: "UNSUPPORTED_CAPABILITY",
+            hint: expect.stringContaining("extensions add") as string,
+          },
+        });
+      }
+      c.socket.destroy();
+    });
+
+    it("routes the three messages to the backend's extension operations unchanged", async () => {
+      const c = await greeted();
+      const seen: unknown[] = [];
+      backendOf().extensions = {
+        listExtensions: () => {
+          seen.push(["list"]);
+          return Promise.resolve([
+            {
+              id: ID,
+              name: "Thing",
+              version: "1.0.0",
+              hasPopup: true,
+              hasOptionsPage: true,
+              hasDevtoolsPage: false,
+              siteAccessGranted: false,
+            },
+          ]);
+        },
+        openDevTools: (tabId, panel) => {
+          seen.push(["devtools", tabId, panel]);
+          return Promise.resolve(11);
+        },
+        openExtension: (args) => {
+          seen.push(["open", args]);
+          return Promise.resolve(12);
+        },
+      };
+      for (const request of requests) c.send(request);
+      expect(await c.next((m) => m.id === 1)).toMatchObject({
+        type: "result",
+        value: [{ id: ID, name: "Thing" }],
+      });
+      expect(await c.next((m) => m.id === 2)).toMatchObject({ type: "result", value: 11 });
+      expect(await c.next((m) => m.id === 3)).toMatchObject({ type: "result", value: 12 });
+      expect(seen).toEqual([
+        ["list"],
+        ["devtools", 3, "Elements"],
+        ["open", { extensionId: ID, kind: "options" }],
+      ]);
+      c.socket.destroy();
+    });
+
+    it("reports a failure thrown by the extension operations", async () => {
+      const c = await greeted();
+      const { BrowserUseError } = await import("@browser-use/protocol");
+      backendOf().extensions = {
+        listExtensions: () => Promise.resolve([]),
+        openDevTools: () =>
+          Promise.reject(new BrowserUseError("INVALID_ARGUMENT", "No such panel")),
+        openExtension: () => Promise.resolve(1),
+      };
+      c.send({ type: "openDevTools", id: 5, tabId: 1, panel: "X" });
+      expect(await c.next((m) => m.id === 5)).toMatchObject({
+        type: "failure",
+        error: { code: "INVALID_ARGUMENT", message: "No such panel" },
+      });
+      c.socket.destroy();
+    });
+
+    it("drops a client that sends a malformed extension message", async () => {
+      const c = await greeted();
+      c.send({ type: "openExtension", id: 1, extensionId: "bad", kind: "popup" });
+      await new Promise<void>((resolve) => {
+        c.socket.once("close", () => {
+          resolve();
+        });
+      });
+    });
   });
 });

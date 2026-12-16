@@ -19,6 +19,7 @@ export const browserConfigSchema = z.object({
   mode: browserModeSchema,
   profile: browserProfileSchema,
   executablePath: z.string().min(1).optional(),
+  headless: z.boolean().optional(),
 });
 export type BrowserConfig = z.infer<typeof browserConfigSchema>;
 
@@ -27,6 +28,7 @@ export const effectiveBrowserConfigSchema = z.object({
   profile: browserProfileSchema,
   executablePath: z.string().min(1).optional(),
   browserName: z.string().min(1).optional(),
+  headless: z.boolean().optional(),
 });
 export type EffectiveBrowserConfig = z.infer<typeof effectiveBrowserConfigSchema>;
 
@@ -36,8 +38,20 @@ export const backendCapabilitiesSchema = z.object({
   dialogs: z.boolean(),
   fileAccess: z.boolean(),
   pointer: z.boolean(),
+  extensions: z.boolean().default(false),
 });
 export type BackendCapabilities = z.infer<typeof backendCapabilitiesSchema>;
+
+export const extensionInfoSchema = z.object({
+  id: z.string().regex(/^[a-p]{32}$/),
+  name: z.string(),
+  version: z.string(),
+  hasPopup: z.boolean(),
+  hasOptionsPage: z.boolean(),
+  hasDevtoolsPage: z.boolean(),
+  siteAccessGranted: z.boolean(),
+});
+export type ExtensionInfo = z.infer<typeof extensionInfoSchema>;
 
 export const downloadInfoSchema = z.object({
   downloadId: z.number().int().nonnegative(),
@@ -69,6 +83,7 @@ export const daemonStatusSchema = z.object({
     dialogs: true,
     fileAccess: true,
     pointer: true,
+    extensions: false,
   }),
 });
 export type DaemonStatus = z.infer<typeof daemonStatusSchema>;
@@ -99,6 +114,21 @@ export const ipcClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shutdown"), id }),
   z.object({ type: z.literal("listDownloads"), id }),
   z.object({ type: z.literal("fileAccess"), id }),
+  z.object({ type: z.literal("listExtensions"), id }),
+  z.object({
+    type: z.literal("openDevTools"),
+    id,
+    tabId,
+    panel: z.string().min(1).max(200).optional(),
+  }),
+  z.object({
+    type: z.literal("openExtension"),
+    id,
+    extensionId: z.string().regex(/^[a-p]{32}$/),
+    kind: z.enum(["popup", "options", "page"]),
+    path: z.string().max(500).optional(),
+    tabId: tabId.optional(),
+  }),
   z.object({ type: z.literal("subscribe"), subscriptionId, tabId }),
   z.object({ type: z.literal("subscribeRemoval"), subscriptionId }),
   z.object({ type: z.literal("unsubscribe"), subscriptionId }),

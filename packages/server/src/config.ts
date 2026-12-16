@@ -12,6 +12,8 @@ export interface BrowserConfig {
   mode: BrowserMode;
   profile: BrowserProfile;
   executablePath?: string;
+  /** Only ever `false` (a visible window). Omitted means the default, headless. */
+  headless?: boolean;
 }
 
 export interface Paths {
@@ -69,6 +71,19 @@ export function resolveBrowserConfig(
     );
   }
 
+  const rawHeadless = env.BROWSER_USE_HEADLESS;
+  if (
+    rawHeadless !== undefined &&
+    rawHeadless !== "" &&
+    rawHeadless !== "0" &&
+    rawHeadless !== "1"
+  ) {
+    throw new BrowserUseError(
+      "INVALID_ARGUMENT",
+      `BROWSER_USE_HEADLESS must be 0 or 1 (got "${rawHeadless}")`,
+    );
+  }
+
   const rawExecutablePath = env.BROWSER_USE_CHROME_PATH?.trim();
   const pathOps = platform === "win32" ? win32 : posix;
   const executablePath = rawExecutablePath ? pathOps.resolve(cwd, rawExecutablePath) : undefined;
@@ -76,7 +91,16 @@ export function resolveBrowserConfig(
     mode: rawMode,
     profile: rawProfile,
     ...(executablePath ? { executablePath } : {}),
+    ...(rawHeadless === "0" ? { headless: false } : {}),
   };
+}
+
+export function resolveExtensionsDir(
+  paths: Paths,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const { join } = platform === "win32" ? win32 : posix;
+  return join(paths.home, "extensions");
 }
 
 export function resolveProfileDir(
