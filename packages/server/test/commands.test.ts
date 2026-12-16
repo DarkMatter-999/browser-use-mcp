@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonClient } from "../src/client/daemon-client";
-import { resolveBrowserConfig, resolvePaths } from "../src/config";
+import { resolveBrowserConfig, resolveExtensionsDir, resolvePaths } from "../src/config";
+import { ExtensionStore } from "../src/extensions/store";
 import { type Io, run } from "../src/main";
 import { startInProcessDaemon } from "./helpers/in-process-daemon";
 
@@ -186,6 +187,84 @@ describe("doctor", () => {
     expect(code).toBe(1);
     blocker.close();
     await rm(home, { recursive: true, force: true });
+  });
+});
+
+describe("doctor: extensions", () => {
+  async function seeded(names: string[], disabled: string[] = []) {
+    daemon = await startInProcessDaemon();
+    const source = await mkdtemp(join(tmpdir(), "bu-doctor-src-"));
+    const store = new ExtensionStore(resolveExtensionsDir(daemon.paths));
+    const ids: string[] = [];
+    for (const name of names) {
+      const dir = join(source, name);
+      await mkdir(dir);
+      await writeFile(
+        join(dir, "manifest.json"),
+        JSON.stringify({ manifest_version: 3, name, version: "1.0.0" }),
+      );
+      const { entry } = await store.add({
+        source: { kind: "directory", path: dir },
+        name,
+        grantSiteAccess: false,
+      });
+      ids.push(entry.id);
+    }
+    for (const name of disabled) await store.setEnabled(name, false);
+    await rm(source, { recursive: true, force: true });
+    return { daemon, ids };
+  }
+
+  const doctor = async (d: Daemon, env: NodeJS.ProcessEnv = {}) => {
+    const c = capture();
+    const code = await run(["doctor"], c.io, { ...deps(d), env });
+    return { text: c.text(), code };
+  };
+
+  it("prints no extensions line when nothing is installed", async () => {
+    daemon = await startInProcessDaemon();
+    const { text } = await doctor(daemon, { BROWSER_USE_MODE: "headless" });
+    expect(text).not.toMatch(/extensions\s/);
+  });
+
+  it("reports the enabled count and ids in launch mode", async () => {
+    const { daemon: d, ids } = await seeded(["one", "two", "three"], ["three"]);
+    const { text, code } = await doctor(d, { BROWSER_USE_MODE: "headless" });
+    expect(text).toMatch(/ok\s+extensions\s+2 enabled/);
+    expect(text).toContain(ids[0]);
+    expect(text).toContain(ids[1]);
+    expect(text).not.toContain(ids[2]);
+    expect(code).not.toBe(2);
+  });
+
+  it("says when every installed extension is disabled", async () => {
+    const { daemon: d } = await seeded(["one"], ["one"]);
+    const { text } = await doctor(d, { BROWSER_USE_MODE: "headless" });
+    expect(text).toMatch(/ok\s+extensions\s+0 enabled \(1 installed\)/);
+  });
+
+  it("warns that extensions are ignored with the guest profile", async () => {
+    const { daemon: d } = await seeded(["one"]);
+    const { text } = await doctor(d, {
+      BROWSER_USE_MODE: "headless",
+      BROWSER_USE_PROFILE: "guest",
+    });
+    expect(text).toMatch(/warn\s+extensions\s+.*ignored with the guest profile/);
+    expect(text).toContain("BROWSER_USE_PROFILE=default");
+  });
+
+  it("warns that extension control is launch mode only when the mode is extension", async () => {
+    const { daemon: d } = await seeded(["one"]);
+    const { text } = await doctor(d, { BROWSER_USE_MODE: "extension" });
+    expect(text).toMatch(/warn\s+extensions\s+.*launch mode only/);
+    expect(text).toContain("BROWSER_USE_MODE=headless");
+  });
+
+  it("warns, rather than failing, when the extension index is unreadable", async () => {
+    const { daemon: d } = await seeded(["one"]);
+    await writeFile(join(resolveExtensionsDir(d.paths), "extensions.json"), "{broken");
+    const { text } = await doctor(d, { BROWSER_USE_MODE: "headless" });
+    expect(text).toMatch(/warn\s+extensions\s+.*extensions\.json/);
   });
 });
 

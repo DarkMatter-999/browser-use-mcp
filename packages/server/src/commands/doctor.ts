@@ -3,10 +3,12 @@ import net from "node:net";
 import {
   resolveBrowserConfig,
   resolveExtensionId,
+  resolveExtensionsDir,
   resolvePort,
   type BrowserConfig,
 } from "../config";
 import { discoverBrowser } from "../daemon/browser-discovery";
+import { ExtensionStore } from "../extensions/store";
 import { type CommandContext, connectExisting } from "./context";
 
 type Level = "ok" | "warn" | "fail";
@@ -91,6 +93,49 @@ async function checkBrowser(ctx: CommandContext, config: BrowserConfig): Promise
   }
 }
 
+/** Nothing is reported when no extension is installed, so setups that do not use this stay quiet. */
+async function checkExtensions(
+  ctx: CommandContext,
+  config: BrowserConfig,
+): Promise<Check | undefined> {
+  const name = "extensions";
+  const extensionsFile = resolveExtensionsDir(ctx.paths);
+  let entries: Awaited<ReturnType<ExtensionStore["list"]>>;
+  try {
+    entries = await new ExtensionStore(extensionsFile).list();
+  } catch (error) {
+    return {
+      level: "warn",
+      name,
+      detail: error instanceof Error ? error.message : String(error),
+      fix: "Fix or delete the extensions.json file named above, then run `browseruse-mcp extensions add` again.",
+    };
+  }
+  if (entries.length === 0) return undefined;
+  const enabled = entries.filter((entry) => entry.enabled);
+  const summary = `${enabled.length} enabled${enabled.length === entries.length ? "" : ` (${entries.length} installed)`}`;
+  const ids = enabled.map((entry) => `${entry.name} ${entry.id}`).join(", ");
+  const detail = ids === "" ? summary : `${summary}: ${ids}`;
+  if (enabled.length === 0) return { level: "ok", name, detail };
+  if (config.profile === "guest") {
+    return {
+      level: "warn",
+      name,
+      detail: `${detail} (ignored with the guest profile)`,
+      fix: "Use BROWSER_USE_PROFILE=default to load extensions.",
+    };
+  }
+  if (config.mode === "extension") {
+    return {
+      level: "warn",
+      name,
+      detail: `${detail} (extension control works in launch mode only)`,
+      fix: "Set BROWSER_USE_MODE=headless to control extensions; they are not used while Browser Use drives your own browser.",
+    };
+  }
+  return { level: "ok", name, detail };
+}
+
 export async function runDoctor(ctx: CommandContext): Promise<number> {
   const checks: Check[] = [];
   let browserConfig: BrowserConfig;
@@ -119,6 +164,8 @@ export async function runDoctor(ctx: CommandContext): Promise<number> {
   checks.push(await checkStateDir(ctx));
   checks.push(await checkToken(ctx));
   if (browserConfig.mode !== "extension") checks.push(await checkBrowser(ctx, browserConfig));
+  const extensionsCheck = await checkExtensions(ctx, browserConfig);
+  if (extensionsCheck) checks.push(extensionsCheck);
 
   const client = await connectExisting(ctx);
   let status: Awaited<ReturnType<NonNullable<typeof client>["status"]>> | undefined;
