@@ -3,6 +3,7 @@ import pkg from "../package.json" with { type: "json" };
 import { DaemonClient } from "./client/daemon-client";
 import type { Io } from "./commands/context";
 import { runDoctor } from "./commands/doctor";
+import { runExtensions } from "./commands/extensions";
 import { runPair } from "./commands/pair";
 import { runStatus } from "./commands/status";
 import { runStop } from "./commands/stop";
@@ -29,6 +30,7 @@ Commands:
   stop             Stop the background daemon
   pair [--reset]   Print a pairing code for the browser extension
   doctor           Diagnose common setup problems
+  extensions       Manage browser extensions for launch mode (add|list|remove|enable|disable)
   daemon           Run the background daemon in the foreground
 
 Options:
@@ -83,6 +85,8 @@ export async function run(argv: string[], io: Io, deps: CliDeps = {}): Promise<n
       return runPair(ctx, rest);
     case "doctor":
       return runDoctor(ctx);
+    case "extensions":
+      return runExtensions(ctx, rest);
     case "daemon": {
       const start = deps.runDaemon ?? (await import("./daemon/run-daemon")).runDaemon;
       await start();
