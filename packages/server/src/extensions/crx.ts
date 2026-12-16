@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { BrowserUseError } from "@browser-use/protocol";
 import { unzipSync } from "fflate";
 import { extensionIdFromPublicKey } from "./extension-id";
@@ -18,6 +18,10 @@ export interface ZipLimits {
 
 const DEFAULT_LIMITS: ZipLimits = { maxFiles: 10_000, maxBytes: 200 * 1024 * 1024 };
 const CRX_MAGIC = "Cr24";
+/** CRX3 headers are a few KiB in practice; anything near this size is hostile or corrupt. */
+const MAX_HEADER_BYTES = 256 * 1024;
+const MAX_ENTRY_PATH = 1024;
+const MAX_ENTRY_SEGMENT = 255;
 const RSA_PROOF_FIELD = 2;
 const ECDSA_PROOF_FIELD = 3;
 const SIGNED_HEADER_FIELD = 10_000;
@@ -60,10 +64,9 @@ function readFields(data: Uint8Array): Field[] {
       offset += length;
     } else if (wireType === 0) {
       varint();
-    } else if (wireType === 1) {
-      offset += 8;
-    } else if (wireType === 5) {
-      offset += 4;
+    } else if (wireType === 1 || wireType === 5) {
+      offset += wireType === 1 ? 8 : 4;
+      if (offset > data.length) throw invalid("The CRX header is truncated");
     } else {
       throw invalid("The CRX header is malformed");
     }
@@ -80,6 +83,7 @@ export function parseCrx3(bytes: Uint8Array): ParsedCrx {
   const version = view.getUint32(4, true);
   if (version !== 3) throw invalid(`Unsupported CRX version ${version}; only CRX3 is supported`);
   const headerLength = view.getUint32(8, true);
+  if (headerLength > MAX_HEADER_BYTES) throw invalid("The CRX header is too large");
   if (12 + headerLength > bytes.length) throw invalid("The CRX header is truncated");
   const header = readFields(bytes.subarray(12, 12 + headerLength));
 
@@ -107,12 +111,27 @@ export function parseCrx3(bytes: Uint8Array): ParsedCrx {
   throw invalid("The CRX header contains no public key matching its extension id");
 }
 
-function unsafeEntry(name: string): boolean {
-  return (
-    name.startsWith("/") ||
-    name.includes("\\") ||
-    name.split("/").some((segment) => segment === "..")
-  );
+/**
+ * Maps an archive entry name to a path inside `destDir`, or throws. Rejects absolute names,
+ * drive letters, backslashes, control characters (including NUL), `..` segments, empty or
+ * dot-only names and over-long paths, then re-checks containment on the resolved path.
+ */
+export function safeEntryPath(destDir: string, name: string): string {
+  const reject = (why: string): BrowserUseError => invalid(`Unsafe path in archive (${why})`);
+  if (name === "" || name.length > MAX_ENTRY_PATH) throw reject("empty or too long");
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (/[\u0000-\u001f\u007f\\]/.test(name)) throw reject("control character or backslash");
+  if (name.startsWith("/") || /^[a-zA-Z]:/.test(name)) throw reject("absolute path");
+  const segments = name.split("/").filter((segment) => segment !== "" && segment !== ".");
+  if (segments.length === 0) throw reject("no path segments");
+  if (segments.some((segment) => segment === "..")) throw reject("parent directory segment");
+  if (segments.some((segment) => segment.length > MAX_ENTRY_SEGMENT))
+    throw reject("segment too long");
+  const target = join(destDir, ...segments);
+  const inside = relative(destDir, target);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+    throw reject("outside destination");
+  return target;
 }
 
 /** Extracts a zip into `destDir`. Limits and path safety are enforced before anything is written. */
@@ -127,7 +146,7 @@ export async function extractZip(
   try {
     entries = unzipSync(zip, {
       filter: (file) => {
-        if (unsafeEntry(file.name)) throw invalid(`Unsafe path in archive: ${file.name}`);
+        safeEntryPath(destDir, file.name);
         if (file.name.endsWith("/")) return false;
         files += 1;
         bytes += file.originalSize;
@@ -141,7 +160,7 @@ export async function extractZip(
     throw invalid("The archive is corrupt");
   }
   for (const [name, data] of Object.entries(entries)) {
-    const target = join(destDir, ...name.split("/"));
+    const target = safeEntryPath(destDir, name);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, data);
   }

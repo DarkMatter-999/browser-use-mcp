@@ -36,6 +36,10 @@ export interface BuildCrx3Options {
   publicKeyDer: Uint8Array;
   /** Override the signed `crx_id` (defaults to the first 16 bytes of sha256(publicKeyDer)). */
   crxId?: Uint8Array;
+  /** Extra unknown header field of this many zero bytes (to exercise the header size cap). */
+  padHeader?: number;
+  /** Raw bytes appended to the header after the valid fields. */
+  headerTrailer?: Uint8Array;
 }
 
 /** A structurally valid CRX3 container. The signature is a placeholder: the parser never verifies it. */
@@ -47,7 +51,12 @@ export function buildCrx3(options: BuildCrx3Options): Uint8Array {
     options.crxId ??
     new Uint8Array(createHash("sha256").update(options.publicKeyDer).digest().subarray(0, 16));
   const proof = concat([field(1, options.publicKeyDer), field(2, new Uint8Array(8))]);
-  const header = concat([field(2, proof), field(10000, field(1, crxId))]);
+  const header = concat([
+    field(2, proof),
+    field(10000, field(1, crxId)),
+    ...(options.padHeader ? [field(5, new Uint8Array(options.padHeader))] : []),
+    ...(options.headerTrailer ? [options.headerTrailer] : []),
+  ]);
   const prefix = new Uint8Array(12);
   prefix.set(strToU8("Cr24"), 0);
   new DataView(prefix.buffer).setUint32(4, 3, true);

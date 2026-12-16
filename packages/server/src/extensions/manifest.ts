@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserUseError } from "@browser-use/protocol";
 
@@ -8,13 +8,29 @@ export interface Manifest {
   [key: string]: unknown;
 }
 
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_MESSAGES_BYTES = 2 * 1024 * 1024;
+const LOCALE = /^[A-Za-z0-9_-]{1,32}$/;
+const MESSAGE_KEY = /^[A-Za-z0-9_@]{1,100}$/;
+
+async function readCapped(path: string, maxBytes: number): Promise<string | undefined> {
+  const info = await stat(path);
+  if (info.size > maxBytes) return undefined;
+  return readFile(path, "utf8");
+}
+
 export async function readManifest(dir: string): Promise<Manifest> {
-  let raw: string;
+  let raw: string | undefined;
   try {
-    raw = await readFile(join(dir, "manifest.json"), "utf8");
+    raw = await readCapped(join(dir, "manifest.json"), MAX_MANIFEST_BYTES);
   } catch {
     throw new BrowserUseError("INVALID_ARGUMENT", `No manifest.json found in ${dir}`, {
       hint: "Point at an unpacked extension directory.",
+    });
+  }
+  if (raw === undefined) {
+    throw new BrowserUseError("INVALID_ARGUMENT", `manifest.json in ${dir} is too large`, {
+      hint: "Manifests over 1 MiB are refused.",
     });
   }
   let parsed: unknown;
@@ -47,12 +63,16 @@ export async function manifestName(dir: string, manifest: Manifest): Promise<str
   const match = /^__MSG_(.+)__$/.exec(manifest.name);
   if (!match?.[1]) return manifest.name;
   const locale = typeof manifest.default_locale === "string" ? manifest.default_locale : undefined;
-  if (!locale) return manifest.name;
+  // The locale and key come from the manifest: only plain identifiers may reach the filesystem.
+  if (!locale || !LOCALE.test(locale) || !MESSAGE_KEY.test(match[1])) return manifest.name;
   try {
-    const messages = JSON.parse(
-      await readFile(join(dir, "_locales", locale, "messages.json"), "utf8"),
-    ) as Record<string, { message?: unknown } | undefined>;
-    const message = messages[match[1]]?.message;
+    const raw = await readCapped(
+      join(dir, "_locales", locale, "messages.json"),
+      MAX_MESSAGES_BYTES,
+    );
+    if (raw === undefined) return manifest.name;
+    const messages = JSON.parse(raw) as Record<string, { message?: unknown } | undefined>;
+    const message = Object.hasOwn(messages, match[1]) ? messages[match[1]]?.message : undefined;
     return typeof message === "string" && message !== "" ? message : manifest.name;
   } catch {
     return manifest.name;
