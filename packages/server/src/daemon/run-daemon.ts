@@ -4,8 +4,10 @@ import { BrowserUseError } from "@browser-use/protocol";
 import pkg from "../../package.json" with { type: "json" };
 import { canConnect, isPipe } from "../client/ensure-daemon";
 import {
+  type BrowserProfile,
   resolveBrowserConfig,
   resolveExtensionId,
+  resolveExtensionsDir,
   resolvePaths,
   resolvePort,
   resolveProfileDir,
@@ -15,7 +17,8 @@ import { LaunchBackend } from "./launch-backend";
 import { ExtensionBackend } from "./extension-backend";
 import { IdleMonitor } from "./idle-monitor";
 import { IpcServer } from "./ipc-server";
-import { createLogger } from "./log";
+import { ExtensionStore, type LoadedExtension } from "../extensions/store";
+import { createLogger, type Logger } from "./log";
 import { ensurePrivateHome } from "./private-home";
 import { initializeBrowserBackend } from "./select-backend";
 import {
@@ -27,6 +30,28 @@ import {
 } from "./token-store";
 
 const IDLE_MS = 15 * 60_000;
+
+/** Enabled extensions to load into the launched browser (none for the guest profile). */
+export async function loadLaunchExtensions(
+  extensionsDir: string,
+  profile: BrowserProfile,
+  log: Pick<Logger, "info" | "error">,
+): Promise<LoadedExtension[]> {
+  let loaded: LoadedExtension[];
+  try {
+    loaded = await new ExtensionStore(extensionsDir).loaded();
+  } catch (error) {
+    // A damaged index must not stop the browser from starting.
+    const message = error instanceof Error ? error.message : String(error);
+    await log.error(`extensions disabled: ${message}`);
+    return [];
+  }
+  if (profile === "guest") {
+    if (loaded.length > 0) await log.info("extensions ignored: guest profile");
+    return [];
+  }
+  return loaded;
+}
 
 export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const paths = resolvePaths(env);
@@ -79,9 +104,15 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<v
         return extensionBridge;
       },
       createExtensionBackend: (bridge) => new ExtensionBackend(bridge as BridgeServer),
-      createLaunchBackend: () =>
+      createLaunchBackend: async () =>
         LaunchBackend.create({
           profile: browserConfig.profile,
+          headless: browserConfig.headless ?? true,
+          extensions: await loadLaunchExtensions(
+            resolveExtensionsDir(paths),
+            browserConfig.profile,
+            log,
+          ),
           profileDir: resolveProfileDir(paths, "default") ?? join(paths.home, "profile"),
           ...(browserConfig.executablePath === undefined
             ? {}

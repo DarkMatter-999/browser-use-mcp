@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserConfig } from "../src/config";
 import type { BrowserBackend } from "../src/daemon/backend";
+import { ExtensionStore } from "../src/extensions/store";
+import { loadLaunchExtensions } from "../src/daemon/run-daemon";
 import { initializeBrowserBackend, type BridgeLifecycle } from "../src/daemon/select-backend";
 
 function backend(
@@ -110,5 +115,81 @@ describe("initializeBrowserBackend", () => {
     expect(selected.fallbackReason).toMatch(/extension.*unavailable.*startup/i);
     await selected.close();
     expect(closeBrowser).toHaveBeenCalledOnce();
+  });
+});
+
+describe("loadLaunchExtensions", () => {
+  const tempDirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  async function storeWith(names: string[]) {
+    const root = await mkdtemp(join(tmpdir(), "bu-rundaemon-"));
+    tempDirs.push(root);
+    const dir = join(root, "extensions");
+    const store = new ExtensionStore(dir);
+    for (const name of names) {
+      const source = join(root, `src-${name}`);
+      await mkdir(source);
+      await writeFile(
+        join(source, "manifest.json"),
+        JSON.stringify({ manifest_version: 3, name, version: "1.0.0" }),
+      );
+      await store.add({
+        source: { kind: "directory", path: source },
+        name,
+        grantSiteAccess: false,
+      });
+    }
+    return { dir, store };
+  }
+
+  const logs = () => {
+    const lines: string[] = [];
+    const record = (message: string): Promise<void> => {
+      lines.push(message);
+      return Promise.resolve();
+    };
+    return { lines, log: { info: record, error: record } };
+  };
+
+  it("passes only enabled extensions for the default profile", async () => {
+    const { dir, store } = await storeWith(["one", "two"]);
+    await store.setEnabled("two", false);
+    const { log } = logs();
+    const loaded = await loadLaunchExtensions(dir, "default", log);
+    expect(loaded.map((item) => item.name)).toEqual(["one"]);
+    expect(loaded[0]?.dir).toBe(join(dir, "one"));
+  });
+
+  it("passes none when everything is disabled or nothing is installed", async () => {
+    const { dir, store } = await storeWith(["one"]);
+    await store.setEnabled("one", false);
+    const { log } = logs();
+    expect(await loadLaunchExtensions(dir, "default", log)).toEqual([]);
+    expect(await loadLaunchExtensions(join(dir, "missing"), "default", log)).toEqual([]);
+  });
+
+  it("ignores extensions for the guest profile and says so in the log", async () => {
+    const { dir } = await storeWith(["one"]);
+    const { log, lines } = logs();
+    expect(await loadLaunchExtensions(dir, "guest", log)).toEqual([]);
+    expect(lines.join("\n")).toContain("extensions ignored: guest profile");
+  });
+
+  it("does not warn for guest when no extension is enabled", async () => {
+    const { dir } = await storeWith([]);
+    const { log, lines } = logs();
+    expect(await loadLaunchExtensions(dir, "guest", log)).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it("logs and starts without extensions when the index is unreadable instead of crashing the daemon", async () => {
+    const { dir } = await storeWith(["one"]);
+    await writeFile(join(dir, "extensions.json"), "{broken");
+    const { log, lines } = logs();
+    expect(await loadLaunchExtensions(dir, "default", log)).toEqual([]);
+    expect(lines.join("\n")).toContain("extensions.json");
   });
 });

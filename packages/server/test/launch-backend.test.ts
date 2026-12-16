@@ -1,10 +1,12 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserContext } from "playwright-core";
 import type { ExtensionOps } from "../src/daemon/backend";
+import type { BrowserCdp } from "../src/daemon/browser-cdp";
+import type { LoadedExtension } from "../src/extensions/store";
 import {
   LaunchBackend,
   type LaunchBackendDeps,
@@ -92,7 +94,11 @@ describe("LaunchBackend", () => {
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  async function createFixture(profile: "default" | "guest" = "default") {
+  async function createFixture(
+    profile: "default" | "guest" = "default",
+    extra: Partial<Parameters<typeof LaunchBackend.create>[0]> = {},
+    extraDeps: Partial<LaunchBackendDeps> = {},
+  ) {
     const home = await mkdtemp(join(tmpdir(), "bu-launch-test-"));
     tempDirs.push(home);
     const context = new FakeContext();
@@ -113,6 +119,7 @@ describe("LaunchBackend", () => {
         profileDir: join(home, "profile"),
         executablePath: "/usr/bin/chromium",
         downloadDir: join(home, "downloads"),
+        ...extra,
       },
       {
         discoverBrowser: () =>
@@ -123,6 +130,7 @@ describe("LaunchBackend", () => {
         launchPersistentContext,
         makeGuestProfileDir: () => Promise.resolve(join(home, "guest-session")),
         verifyGuestProfile: () => Promise.resolve(true),
+        ...extraDeps,
       },
     );
     return { backend, context, launchCalls, home };
@@ -565,6 +573,185 @@ describe("LaunchBackend", () => {
       expect(backend.capabilities.extensions).toBe(true);
       expect(backend.capabilities).toMatchObject({ cdp: true, pointer: true, fileAccess: true });
       await backend.close();
+    });
+  });
+
+  describe("launch wiring", () => {
+    const ext = (name: string): LoadedExtension => ({
+      id: "abcdefghijklmnopabcdefghijklmnop",
+      name,
+      version: "1.0.0",
+      dir: `/ext/${name}`,
+      grantSiteAccess: false,
+    });
+
+    function fakeCdp() {
+      const closed: number[] = [];
+      const cdp = {
+        close: () => {
+          closed.push(1);
+          return Promise.resolve();
+        },
+        closed: new Promise<void>(() => undefined),
+      } as unknown as BrowserCdp;
+      return { cdp, closed };
+    }
+
+    it("adds extension arguments, the debugging port and ignoreDefaultArgs only when extensions are enabled", async () => {
+      const { cdp } = fakeCdp();
+      const { backend, launchCalls } = await createFixture(
+        "default",
+        { extensions: [ext("one"), ext("two")] },
+        { connectBrowserCdp: () => Promise.resolve(cdp) },
+      );
+      const options = launchCalls[0]?.options;
+      expect(options?.ignoreDefaultArgs).toEqual(["--disable-extensions"]);
+      expect(options?.args).toEqual([
+        "--disable-extensions-except=/ext/one,/ext/two",
+        "--load-extension=/ext/one,/ext/two",
+        "--remote-debugging-port=0",
+        "--window-size=1600,1000",
+      ]);
+      expect(backend.loadedExtensions.map((item) => item.name)).toEqual(["one", "two"]);
+      await backend.close();
+    });
+
+    it("without extensions the launch options are exactly the defaults", async () => {
+      let connected = 0;
+      const { backend, launchCalls } = await createFixture(
+        "default",
+        { extensions: [] },
+        {
+          connectBrowserCdp: () => {
+            connected += 1;
+            return Promise.reject(new Error("must not connect"));
+          },
+        },
+      );
+      const options = launchCalls[0]?.options;
+      expect(options?.args).toEqual([]);
+      expect(options).not.toHaveProperty("ignoreDefaultArgs");
+      expect(JSON.stringify(options)).not.toContain("remote-debugging-port");
+      expect(JSON.stringify(options)).not.toContain("load-extension");
+      expect(connected).toBe(0);
+      expect(backend.cdp).toBeUndefined();
+      expect(backend.loadedExtensions).toEqual([]);
+      expect(backend.capabilities.extensions).toBe(false);
+      await backend.close();
+    });
+
+    it("passes headless through, defaulting to true", async () => {
+      const visible = await createFixture("default", { headless: false });
+      expect(visible.launchCalls[0]?.options?.headless).toBe(false);
+      await visible.backend.close();
+      const hidden = await createFixture("default", { headless: true });
+      expect(hidden.launchCalls[0]?.options?.headless).toBe(true);
+      await hidden.backend.close();
+    });
+
+    it("connects the raw browser client once, exposes it and closes it with the backend", async () => {
+      const { cdp, closed } = fakeCdp();
+      const profiles: string[] = [];
+      const { backend, home } = await createFixture(
+        "default",
+        { extensions: [ext("one")] },
+        {
+          connectBrowserCdp: (profileDir) => {
+            profiles.push(profileDir);
+            return Promise.resolve(cdp);
+          },
+        },
+      );
+      expect(profiles).toEqual([join(home, "profile")]);
+      expect(backend.cdp).toBe(cdp);
+      await backend.close();
+      await backend.close();
+      expect(closed).toHaveLength(1);
+    });
+
+    it("never gives extension arguments to a guest profile, even when extensions are passed", async () => {
+      const { backend, launchCalls } = await createFixture(
+        "guest",
+        { extensions: [ext("one")] },
+        { connectBrowserCdp: () => Promise.reject(new Error("must not connect")) },
+      );
+      expect(launchCalls[0]?.options?.args).toEqual(["--guest"]);
+      expect(launchCalls[0]?.options).not.toHaveProperty("ignoreDefaultArgs");
+      expect(backend.loadedExtensions).toEqual([]);
+      expect(backend.cdp).toBeUndefined();
+      await backend.close();
+    });
+
+    it("sets the DevTools dock preference and clears a stale DevToolsActivePort before launching", async () => {
+      const { cdp } = fakeCdp();
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-stale-"));
+      tempDirs.push(home);
+      const profileDir = join(home, "profile");
+      await mkdir(profileDir, { recursive: true });
+      await writeFile(join(profileDir, "DevToolsActivePort"), "1\n/devtools/browser/stale\n");
+      let portAtLaunch: string | undefined = "unset";
+      const context = new FakeContext();
+      const backend = await LaunchBackend.create(
+        {
+          profile: "default",
+          profileDir,
+          executablePath: "/usr/bin/chromium",
+          downloadDir: join(home, "downloads"),
+          extensions: [ext("one")],
+        },
+        {
+          discoverBrowser: () =>
+            Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+          launchPersistentContext: async () => {
+            portAtLaunch = await readFile(join(profileDir, "DevToolsActivePort"), "utf8").catch(
+              () => undefined,
+            );
+            return context as unknown as BrowserContext;
+          },
+          connectBrowserCdp: () => Promise.resolve(cdp),
+        },
+      );
+      expect(portAtLaunch).toBeUndefined();
+      const prefs = JSON.parse(
+        await readFile(join(profileDir, "Default", "Preferences"), "utf8"),
+      ) as unknown;
+      expect(prefs).toEqual({ devtools: { preferences: { currentDockState: '"bottom"' } } });
+      await backend.close();
+    });
+
+    it("does not touch the profile preferences when no extension is enabled", async () => {
+      const { backend, home } = await createFixture("default", { extensions: [] });
+      await expect(
+        readFile(join(home, "profile", "Default", "Preferences"), "utf8"),
+      ).rejects.toThrow();
+      await backend.close();
+    });
+
+    it("fails start-up with a clear error and closes the browser when the debugging endpoint is unreachable", async () => {
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-fail-"));
+      tempDirs.push(home);
+      const context = new FakeContext();
+      await expect(
+        LaunchBackend.create(
+          {
+            profile: "default",
+            profileDir: join(home, "profile"),
+            executablePath: "/usr/bin/chromium",
+            downloadDir: join(home, "downloads"),
+            extensions: [ext("one")],
+          },
+          {
+            discoverBrowser: () =>
+              Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+            launchPersistentContext: () => Promise.resolve(context as unknown as BrowserContext),
+            connectBrowserCdp: () => Promise.reject(new Error("no endpoint")),
+          },
+        ),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("extension") as string,
+        hint: expect.stringContaining("extensions disable") as string,
+      });
+      expect(context.closed).toBe(true);
     });
   });
 });

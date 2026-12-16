@@ -17,7 +17,10 @@ import type { BrowserProfile } from "../config";
 import { discoverBrowser, type DiscoveredBrowser } from "./browser-discovery";
 import { prepareProfileDirectory } from "./profile-directory";
 import type { BrowserBackend, CdpEventListener, ExtensionOps } from "./backend";
+import { BrowserCdp, readDevToolsEndpoint } from "./browser-cdp";
 import type { CdpSessionLike } from "./cdp-session";
+import { prepareDevToolsPreferences } from "./devtools-preferences";
+import type { LoadedExtension } from "../extensions/store";
 
 export interface LaunchBackendOptions {
   profile: BrowserProfile;
@@ -25,6 +28,10 @@ export interface LaunchBackendOptions {
   profileDir: string;
   executablePath?: string;
   downloadDir: string;
+  /** `false` opens a visible window. Defaults to true. */
+  headless?: boolean;
+  /** Enabled extensions to load. Ignored for the guest profile. */
+  extensions?: LoadedExtension[];
 }
 
 type LaunchPersistentContext = (
@@ -35,6 +42,8 @@ type LaunchPersistentContext = (
 export interface LaunchBackendDeps {
   discoverBrowser(): Promise<DiscoveredBrowser>;
   launchPersistentContext: LaunchPersistentContext;
+  /** Connects the raw browser-level CDP client once the launched browser publishes its endpoint. */
+  connectBrowserCdp(profileDir: string): Promise<BrowserCdp>;
   makeGuestProfileDir(persistentProfileDir: string): Promise<string>;
   removeGuestProfileDir(path: string): Promise<void>;
   verifyGuestProfile(
@@ -146,6 +155,8 @@ const defaultDeps = (executablePath?: string): LaunchBackendDeps => ({
     }),
   launchPersistentContext: (userDataDir, options) =>
     chromium.launchPersistentContext(userDataDir, options),
+  connectBrowserCdp: async (profileDir) =>
+    BrowserCdp.connect(await readDevToolsEndpoint(profileDir)),
   makeGuestProfileDir: (profileDir) => mkdtemp(join(dirname(profileDir), "guest-")),
   removeGuestProfileDir: (path) => rm(path, { recursive: true, force: true }),
   verifyGuestProfile,
@@ -169,6 +180,9 @@ export class LaunchBackend implements BrowserBackend {
   readonly browser: DiscoveredBrowser;
   readonly browserName: string;
   readonly profile: BrowserProfile;
+  /** Raw browser-level client; present only when extensions are loaded. */
+  readonly cdp: BrowserCdp | undefined;
+  readonly loadedExtensions: LoadedExtension[];
   readonly #context: BrowserContext;
   readonly #deps: LaunchBackendDeps;
   readonly #guestProfileDir: string | undefined;
@@ -197,7 +211,11 @@ export class LaunchBackend implements BrowserBackend {
     downloadDir: string,
     deps: LaunchBackendDeps,
     guestProfileDir: string | undefined,
+    cdp: BrowserCdp | undefined,
+    loadedExtensions: LoadedExtension[],
   ) {
+    this.cdp = cdp;
+    this.loadedExtensions = loadedExtensions;
     this.#context = context;
     this.browser = browser;
     this.browserName = browser.browserName;
@@ -229,16 +247,36 @@ export class LaunchBackend implements BrowserBackend {
       profileDir = guestProfileDir;
     }
 
+    const extensions = options.profile === "guest" ? [] : (options.extensions ?? []);
+    const extensionDirs = extensions.map((extension) => extension.dir).join(",");
+
     let launchedContext: BrowserContext | undefined;
+    let cdp: BrowserCdp | undefined;
     try {
       await prepareProfileDirectory(profileDir);
       await mkdir(options.downloadDir, { recursive: true, mode: 0o700 });
+      if (extensions.length > 0) {
+        await prepareDevToolsPreferences(profileDir);
+        // A leftover endpoint file from a crashed run must not be mistaken for this launch's.
+        await rm(join(profileDir, "DevToolsActivePort"), { force: true });
+      }
       try {
         launchedContext = await runtimeDeps.launchPersistentContext(profileDir, {
           executablePath: browser.executablePath,
-          headless: true,
+          headless: options.headless ?? true,
           acceptDownloads: true,
-          args: options.profile === "guest" ? ["--guest"] : [],
+          ...(extensions.length > 0 ? { ignoreDefaultArgs: ["--disable-extensions"] } : {}),
+          args:
+            options.profile === "guest"
+              ? ["--guest"]
+              : extensions.length > 0
+                ? [
+                    `--disable-extensions-except=${extensionDirs}`,
+                    `--load-extension=${extensionDirs}`,
+                    "--remote-debugging-port=0",
+                    "--window-size=1600,1000",
+                  ]
+                : [],
         });
       } catch (error) {
         if (options.profile === "guest") throw unsupportedGuestSession(error);
@@ -250,6 +288,20 @@ export class LaunchBackend implements BrowserBackend {
       ) {
         throw unsupportedGuestSession();
       }
+      if (extensions.length > 0) {
+        try {
+          cdp = await runtimeDeps.connectBrowserCdp(profileDir);
+        } catch (error) {
+          throw new BrowserUseError(
+            "INTERNAL",
+            "Could not connect to the browser's debugging port, which extension control needs",
+            {
+              hint: "Disable the extensions (browseruse-mcp extensions disable <name>) and restart the daemon, or check the daemon log.",
+              cause: error,
+            },
+          );
+        }
+      }
       const backend = new LaunchBackend(
         launchedContext,
         browser,
@@ -257,10 +309,13 @@ export class LaunchBackend implements BrowserBackend {
         options.downloadDir,
         runtimeDeps,
         guestProfileDir,
+        cdp,
+        extensions,
       );
       await Promise.all(launchedContext.pages().map((page) => backend.#registerPage(page)));
       return backend;
     } catch (error) {
+      await cdp?.close().catch(() => undefined);
       if (launchedContext) await launchedContext.close().catch(() => undefined);
       if (guestProfileDir)
         await runtimeDeps.removeGuestProfileDir(guestProfileDir).catch(() => undefined);
@@ -450,6 +505,7 @@ export class LaunchBackend implements BrowserBackend {
     if (this.#closePromise) return this.#closePromise;
     this.#closePromise = (async () => {
       this.#markDisconnected();
+      await this.cdp?.close().catch(() => undefined);
       await this.#context.close().catch(() => undefined);
       if (this.#guestProfileDir) {
         await this.#deps.removeGuestProfileDir(this.#guestProfileDir).catch(() => undefined);
