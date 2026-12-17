@@ -136,6 +136,58 @@ describe("LaunchBackend", () => {
     return { backend, context, launchCalls, home };
   }
 
+  it("uses the browser option instead of discovering", async () => {
+    let discovered = 0;
+    const { backend, launchCalls } = await createFixture(
+      "default",
+      { browser: { executablePath: "/opt/brave", browserName: "Brave" } },
+      {
+        discoverBrowser: () => {
+          discovered += 1;
+          return Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" });
+        },
+      },
+    );
+    expect(discovered).toBe(0);
+    expect(launchCalls[0]?.options).toMatchObject({ executablePath: "/opt/brave" });
+    expect(backend.browserName).toBe("Brave");
+    await backend.close();
+  });
+
+  it("onDisconnected fires once when the context closes, and not again on close()", async () => {
+    const { backend, context } = await createFixture();
+    const calls: string[] = [];
+    backend.onDisconnected((): void => {
+      calls.push("gone");
+    });
+    context.emit("close");
+    await backend.close();
+    expect(calls).toEqual(["gone"]);
+  });
+
+  it("onDisconnected fires when close() is called first", async () => {
+    const { backend } = await createFixture();
+    let calls = 0;
+    backend.onDisconnected((): void => {
+      calls += 1;
+    });
+    await backend.close();
+    await backend.close();
+    expect(calls).toBe(1);
+  });
+
+  it("unsubscribing stops the onDisconnected callback", async () => {
+    const { backend, context } = await createFixture();
+    let calls = 0;
+    const off = backend.onDisconnected((): void => {
+      calls += 1;
+    });
+    off();
+    context.emit("close");
+    expect(calls).toBe(0);
+    await backend.close();
+  });
+
   it("launches headless over a pipe without a debugging TCP port", async () => {
     const { backend, launchCalls } = await createFixture();
     const options = launchCalls[0]?.options;
