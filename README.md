@@ -118,6 +118,7 @@ All tools are named `browser_*`. Tools that act on an element accept a `ref` fro
 | Area                | Tools                                                                                                                                                                                         |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Status and tabs     | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_close_tab`                                                                                                                     |
+| Multiple browsers   | `browser_launch`, `browser_browsers`, `browser_close_browser` (see [Multiple browsers](#multiple-browsers))                                                                                   |
 | Navigation          | `browser_navigate`, `browser_reload`, `browser_back`, `browser_forward`, `browser_stop`, `browser_wait`                                                                                       |
 | Reading the page    | `browser_snapshot` (compact accessibility tree with refs), `browser_dom_snapshot`, `browser_accessibility_snapshot`, `browser_query`, `browser_screenshot`, `browser_pdf`, `browser_evaluate` |
 | Interaction         | `browser_click`, `browser_type`, `browser_fill`, `browser_select`, `browser_hover`, `browser_focus`, `browser_scroll`, `browser_press_key`, `browser_drag`                                    |
@@ -137,6 +138,51 @@ Things worth knowing:
 - **Pointer overlay.** A small pointer shows where the agent is clicking. Set `BROWSER_USE_POINTER=0` to
   turn it off.
 - **Cross-origin iframes** are not included in `browser_snapshot` yet.
+
+## Multiple browsers
+
+Browser Use can control several browsers at once, so headless and visible browsers can run side by
+side. The agent decides which to use:
+
+- **The live browser** is your own browser, connected through the extension (the Connect button). Only
+  one live browser can be connected at a time.
+- **Launched browsers** are started by Browser Use itself, headless or visible. In launch mode
+  (`BROWSER_USE_MODE=headless`) the first one is the browser the daemon starts at boot; more are
+  started with `browser_launch`.
+
+Tools:
+
+- `browser_browsers` lists the running browsers (id, kind, headless, profile, tab count), the installed
+  browser brands, and the launch limit.
+- `browser_launch` starts another browser. Pass `browser` (`chrome`, `chromium`, `edge`, `brave` or
+  `custom`; the available ones are under `installed`), `headless` (default `true`) and `profile`
+  (`default` or `guest`). It returns the new browser id.
+- `browser_open_tab` takes an optional `browser` id. Without it, the tab opens in the live browser if
+  one is connected, otherwise in the first launched browser.
+- `browser_close_browser` closes a launched browser and its tabs. The live browser cannot be closed
+  this way.
+
+Tab ids are unique across all browsers, so every other tool (`browser_click`, `browser_snapshot` and so
+on) works unchanged on any tab. When more than one browser is running, `browser_tabs` shows which
+browser each tab belongs to. To move data between browsers, read it from one tab and write it into the
+other; nothing moves tabs or sessions for you.
+
+Things worth knowing:
+
+- **Profiles.** Each brand has its own persistent profile (`~/.browser-use/profile` for the default
+  brand, `~/.browser-use/profiles/<brand>` for the others), so logins stay separate. Only one running
+  browser can use a profile; asking for a second is refused. `guest` is a throwaway profile.
+- **Limit.** At most 4 launched browsers run at once (`BROWSER_USE_MAX_BROWSERS`, `0` for unlimited).
+  The live browser does not count.
+- **Cleanup.** Browsers started with `browser_launch` close 5 minutes after the last MCP client
+  disconnects. The browser started at boot, and the live browser, are left alone.
+- **Visible browsers** need a display (`DISPLAY` or `WAYLAND_DISPLAY` on Linux); otherwise a
+  `headless: false` launch is refused.
+- **Extension control** (see below) applies to each launched browser; the live browser has none. It is
+  verified on Chromium only. Several browsers with extensions need the `browser` argument (or a `tabId`)
+  on `browser_extension_open` to say which one.
+- **Guest profiles.** Some Chromium builds start a headless guest browser but refuse to open tabs in it;
+  prefer `default` profiles for the browsers you want to drive.
 
 ## Controlling extensions (launch mode only)
 
@@ -235,14 +281,18 @@ page a panel belongs to closes the panel too.
 - The extension sends only allowlisted CDP methods, each with validated parameters; cookie and storage
   access is limited to the connected tab's site.
 - Cookie values are never returned. Network capture caps body sizes and redacts `Set-Cookie`.
+- `browser_launch` starts a browser process, but only from the browsers Browser Use discovers on your
+  machine (or `BROWSER_USE_CHROME_PATH`). The agent cannot pass a path or command-line flags, and the
+  number of launched browsers is capped.
 - Extension control (launch mode only) opens a loopback debugging port while extensions are enabled;
   see [Controlling extensions](#controlling-extensions-launch-mode-only) for what that means.
 - The local IPC socket and the state directory (`~/.browser-use`) are owner-only. Anything running as
   your user can talk to the daemon, so treat it like any local credential file. See the design notes
   for the trust model.
 
-Only one browser can be connected at a time. A second browser is refused with a clear message instead
-of replacing the first.
+Only one live browser (connected through the extension) can be connected at a time. A second one is
+refused with a clear message instead of replacing the first. Launched browsers are separate; see
+[Multiple browsers](#multiple-browsers).
 
 ## Command line
 
@@ -267,6 +317,7 @@ From a source checkout, run these as `node packages/server/dist/cli.js <command>
 | `BROWSER_USE_PROFILE`      | `default`        | Dedicated persistent profile (`default`) or disposable `guest`                      |
 | `BROWSER_USE_HEADLESS`     | `1`              | Launch mode only: `0` opens a visible browser window; must match the running daemon |
 | `BROWSER_USE_CHROME_PATH`  | auto-discovered  | Optional path to a local Chrome/Chromium/Edge/Brave executable                      |
+| `BROWSER_USE_MAX_BROWSERS` | `4`              | Most launched browsers at once; `0` for unlimited. The live browser does not count  |
 | `BROWSER_USE_POINTER`      | on               | Set to `0` to disable the pointer overlay                                           |
 | `BROWSER_USE_EXTENSION_ID` | pinned ID        | Override the allowed extension ID (development builds only)                         |
 

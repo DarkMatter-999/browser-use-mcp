@@ -67,12 +67,17 @@ describe("createBrowserLauncher", () => {
 
   function launcher(env: NodeJS.ProcessEnv = { DISPLAY: ":0" }) {
     const calls: LaunchBackendOptions[] = [];
+    const ensured: string[] = [];
     const extensionsAsked: string[] = [];
     const launch = createBrowserLauncher({
       paths,
       catalog,
       platform: "linux",
       env,
+      ensureDirectory: (path) => {
+        ensured.push(path);
+        return Promise.resolve();
+      },
       loadExtensions: (profile) => {
         extensionsAsked.push(profile);
         return Promise.resolve([]);
@@ -82,7 +87,7 @@ describe("createBrowserLauncher", () => {
         return Promise.resolve(new FakeBrowser("headless", "Whatever"));
       },
     });
-    return { launch, calls, extensionsAsked };
+    return { launch, calls, extensionsAsked, ensured };
   }
 
   it("passes the discovered browser, headless flag, profile and extensions to create", async () => {
@@ -108,6 +113,14 @@ describe("createBrowserLauncher", () => {
       "/tmp/bu-h/profile",
       "/tmp/bu-h/profiles/edge",
     ]);
+  });
+
+  it("creates the parent of a persistent profile directory before launching", async () => {
+    const { launch, ensured } = launcher();
+    await launch({ brand: "edge", headless: true, profile: "default" });
+    await launch({ brand: "chromium", headless: true, profile: "default" });
+    await launch({ brand: "edge", headless: true, profile: "guest" });
+    expect(ensured).toEqual(["/tmp/bu-h/profiles", "/tmp/bu-h"]);
   });
 
   it("rejects a headed launch without a display before calling create", async () => {

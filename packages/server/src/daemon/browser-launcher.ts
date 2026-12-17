@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { type BrowserBrand, BrowserUseError, type InstalledBrowser } from "@browser-use/protocol";
 import { type BrowserProfile, type Paths, resolveLaunchProfileDir } from "../config";
 import type { LoadedExtension } from "../extensions/store";
@@ -59,8 +60,14 @@ export interface BrowserLauncherDeps {
   catalog: BrowserCatalogWithLookup;
   loadExtensions(profile: BrowserProfile): Promise<LoadedExtension[]>;
   create(options: LaunchBackendOptions): Promise<BrowserBackend>;
+  /** Creates a missing parent directory (e.g. `<home>/profiles`) with owner-only access. */
+  ensureDirectory?: (path: string) => Promise<void>;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+}
+
+async function ensurePrivateDirectory(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
 }
 
 export function createBrowserLauncher(
@@ -68,6 +75,7 @@ export function createBrowserLauncher(
 ): (request: ResolvedLaunchRequest) => Promise<LaunchedBrowser> {
   const platform = deps.platform ?? process.platform;
   const env = deps.env ?? process.env;
+  const ensureDirectory = deps.ensureDirectory ?? ensurePrivateDirectory;
   return async (request) => {
     if (!request.headless && !hasDisplay(platform, env)) {
       throw new BrowserUseError(
@@ -83,9 +91,12 @@ export function createBrowserLauncher(
       throw new BrowserUseError("INVALID_ARGUMENT", `Browser "${request.brand}" is not installed`);
     }
     const defaultBrand = (await deps.catalog.defaultBrand()) ?? request.brand;
+    const profileDir = resolveLaunchProfileDir(deps.paths, request.brand, defaultBrand, platform);
+    // The launch backend refuses a profile whose parent is missing; <home>/profiles is ours to make.
+    if (request.profile === "default") await ensureDirectory(dirname(profileDir));
     const backend = await deps.create({
       profile: request.profile,
-      profileDir: resolveLaunchProfileDir(deps.paths, request.brand, defaultBrand, platform),
+      profileDir,
       browser,
       headless: request.headless,
       extensions: await deps.loadExtensions(request.profile),
