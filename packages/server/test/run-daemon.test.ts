@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserConfig } from "../src/config";
 import type { BrowserBackend } from "../src/daemon/backend";
 import { ExtensionStore } from "../src/extensions/store";
-import { loadLaunchExtensions } from "../src/daemon/run-daemon";
+import { loadLaunchExtensions, primaryBrowser } from "../src/daemon/run-daemon";
 import { initializeBrowserBackend, type BridgeLifecycle } from "../src/daemon/select-backend";
 
 function backend(
@@ -191,5 +191,45 @@ describe("loadLaunchExtensions", () => {
     const { log, lines } = logs();
     expect(await loadLaunchExtensions(dir, "default", log)).toEqual([]);
     expect(lines.join("\n")).toContain("extensions.json");
+  });
+});
+
+describe("primaryBrowser", () => {
+  const named = (kind: "extension" | "headless", browserName?: string): BrowserBackend => ({
+    ...backend(kind),
+    ...(browserName === undefined ? {} : { browserName }),
+  });
+
+  it("is the live browser for an extension backend", () => {
+    const extension = named("extension");
+    expect(primaryBrowser(extension, config("extension"))).toEqual({
+      browserId: "live",
+      kind: "live",
+      backend: extension,
+    });
+  });
+
+  it("is <brand>-1 with the configured headless flag and profile for a launch backend", () => {
+    const launched = named("headless", "Microsoft Edge");
+    expect(primaryBrowser(launched, { mode: "headless", profile: "guest" })).toEqual({
+      browserId: "edge-1",
+      kind: "launched",
+      brand: "edge",
+      headless: true,
+      profile: "guest",
+      backend: launched,
+    });
+    expect(
+      primaryBrowser(launched, { mode: "headless", profile: "default", headless: false }),
+    ).toMatchObject({ headless: false });
+  });
+
+  it("falls back to custom for an unknown browser name", () => {
+    expect(
+      primaryBrowser(named("headless", "configured browser"), config("headless")),
+    ).toMatchObject({
+      browserId: "custom-1",
+      brand: "custom",
+    });
   });
 });

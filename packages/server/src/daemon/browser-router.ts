@@ -315,11 +315,10 @@ export class BrowserRouter implements BrowserBackend, BrowserManager {
       throw new BrowserUseError("INTERNAL", `Browser ${entry.browserId} is not registered`);
     }
     let global = locals.get(local);
-    if (global === undefined) {
-      global = ++this.#nextTab;
-      locals.set(local, global);
-      this.#toTarget.set(global, { entry, local });
-    }
+    global ??= ++this.#nextTab;
+    locals.set(local, global);
+    // Also revives an id that was suspended while the live peer was down.
+    if (!this.#toTarget.has(global)) this.#toTarget.set(global, { entry, local });
     return global;
   }
 
@@ -507,7 +506,10 @@ export class BrowserRouter implements BrowserBackend, BrowserManager {
       this.#emitTabs();
       return;
     }
-    this.#toGlobal.get(entry)?.delete(local);
+    // A live peer that drops reports every tab removed. Chrome keeps its tab ids across a worker
+    // restart, so the id is only suspended: it stops working now and comes back with the tab.
+    const suspended = entry.kind === "live" && !entry.backend.isConnected();
+    if (!suspended) this.#toGlobal.get(entry)?.delete(local);
     this.#toTarget.delete(global);
     for (const listener of this.#removedListeners) listener(global);
     this.#emitTabs();

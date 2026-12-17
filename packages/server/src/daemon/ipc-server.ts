@@ -15,12 +15,16 @@ import {
   serializeIpcMessage,
 } from "@browser-use/protocol";
 import { isPipe } from "../client/ensure-daemon";
-import type { BrowserBackend, ExtensionOps } from "./backend";
+import type { BrowserBackend, BrowserManager, ExtensionOps } from "./backend";
 import type { Logger } from "./log";
 import type { PairingCodes } from "./token-store";
 
 export interface DaemonDeps {
   backend: BrowserBackend;
+  /** Runtime control of several browsers; set when the backend is a BrowserRouter. */
+  browsers?: BrowserManager;
+  /** Called with the connected-client count whenever a client connects or disconnects. */
+  onClientsChanged?(count: number): void;
   browserConfig?: BrowserConfig;
   fallbackReason?: string;
   pairing: PairingCodes;
@@ -131,9 +135,17 @@ export class IpcServer {
       ...(this.#deps.fallbackReason === undefined
         ? {}
         : { fallbackReason: this.#deps.fallbackReason }),
-      browsers: [],
+      browsers: this.#deps.browsers?.describeBrowsers() ?? [],
       capabilities: backend.capabilities,
     };
+  }
+
+  #manager(): BrowserManager {
+    const manager = this.#deps.browsers;
+    if (!manager) {
+      throw new BrowserUseError("INTERNAL", "This daemon cannot manage several browsers");
+    }
+    return manager;
   }
 
   #extensionOps(): ExtensionOps {
@@ -189,6 +201,7 @@ export class IpcServer {
 
   #onConnection(socket: net.Socket): void {
     this.#clients.add(socket);
+    this.#deps.onClientsChanged?.(this.#clients.size);
     socket.setEncoding("utf8");
     const subscriptions = new Map<string, () => void>();
     const offs: (() => void)[] = [];
@@ -263,10 +276,13 @@ export class IpcServer {
             value = backend.listDownloads();
             break;
           case "fileAccess":
-            value = await backend.isFileAccessAllowed();
+            value = await backend.isFileAccessAllowed(message.tabId);
             break;
           case "openTab":
-            value = await backend.openTab(message.url);
+            value =
+              message.browser === undefined
+                ? await backend.openTab(message.url)
+                : await this.#manager().openTabIn(message.browser, message.url);
             break;
           case "closeTab":
             await backend.closeTab(message.tabId);
@@ -292,7 +308,22 @@ export class IpcServer {
               kind: message.kind,
               ...(message.path === undefined ? {} : { path: message.path }),
               ...(message.tabId === undefined ? {} : { tabId: message.tabId }),
+              ...(message.browser === undefined ? {} : { browser: message.browser }),
             });
+            break;
+          case "listBrowsers":
+            value = await this.#manager().listBrowsers();
+            break;
+          case "launchBrowser":
+            value = await this.#manager().launchBrowser({
+              ...(message.brand === undefined ? {} : { brand: message.brand }),
+              headless: message.headless ?? true,
+              profile: message.profile ?? "default",
+            });
+            break;
+          case "closeBrowser":
+            await this.#manager().closeBrowser(message.browserId);
+            value = true;
             break;
           case "createPairingCode":
             value = { code: this.#deps.pairing.create(), expiresInSeconds: 300 };
@@ -380,6 +411,7 @@ export class IpcServer {
       for (const off of subscriptions.values()) off();
       subscriptions.clear();
       this.#clients.delete(socket);
+      this.#deps.onClientsChanged?.(this.#clients.size);
     });
   }
 }

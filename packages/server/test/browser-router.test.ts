@@ -91,6 +91,38 @@ describe("BrowserRouter ids and routing", () => {
     expect(live.commands).toEqual([]);
   });
 
+  it("keeps a live browser's tab ids across a peer reconnect and refuses them while it is down", async () => {
+    const { live, router } = setup();
+    const local = live.addTab({ url: "https://live/" });
+    const global = router.listTabs()[0]?.tabId ?? 0;
+    const removed: number[] = [];
+    router.onTabRemoved((tabId) => removed.push(tabId));
+
+    // The extension peer drops: the backend reports every tab removed while disconnected.
+    live.connected = false;
+    live.removeTab(local);
+    expect(removed).toEqual([global]);
+    await expect(router.sendCommand(global, "Page.reload", {}, 1000)).rejects.toMatchObject({
+      code: "TAB_NOT_CONNECTED",
+    });
+
+    // The worker restarts and registers the same Chrome tab again.
+    live.connected = true;
+    live.restoreTab(local, { url: "https://live/" });
+    expect(router.listTabs().map((tab) => tab.tabId)).toEqual([global]);
+    await expect(router.sendCommand(global, "Page.reload", {}, 1000)).resolves.toBeDefined();
+    expect(live.commands).toEqual([{ tabId: local, method: "Page.reload", params: {} }]);
+  });
+
+  it("retires a live tab's id when the tab is closed while the peer is connected", () => {
+    const { live, router } = setup();
+    const local = live.addTab();
+    const global = router.listTabs()[0]?.tabId ?? 0;
+    live.removeTab(local);
+    live.restoreTab(local);
+    expect(router.listTabs()[0]?.tabId).not.toBe(global);
+  });
+
   it("emits tabRemoved with the global id when a backend removes a tab", () => {
     const { launched, router } = setup();
     const local = launched.addTab();

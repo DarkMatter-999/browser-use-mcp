@@ -50,6 +50,12 @@ export class FakeBrowser implements BrowserBackend {
     return tabId;
   }
 
+  /** Re-registers a tab under a specific local id, like an extension reconnecting. */
+  restoreTab(tabId: number, fields: Partial<ConnectedTab> = {}): void {
+    this.tabs.set(tabId, { tabId, url: "about:blank", title: "", ...fields });
+    this.emitTabs();
+  }
+
   removeTab(tabId: number): void {
     this.tabs.delete(tabId);
     for (const listener of this.#removedListeners) listener(tabId);
