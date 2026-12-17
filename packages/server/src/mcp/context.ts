@@ -1,4 +1,7 @@
 import type {
+  BrowserBrand,
+  BrowserInfo,
+  BrowserList,
   ConnectedTab,
   DaemonStatus,
   DownloadInfo,
@@ -6,6 +9,7 @@ import type {
   JsonObject,
   JsonValue,
 } from "@browser-use/protocol";
+import type { BrowserProfile } from "../config";
 import type { Pointer } from "../pointer/types";
 import type { RefStore } from "../refs/types";
 
@@ -14,9 +18,9 @@ export type CdpListener = (method: string, params: JsonObject) => void;
 export interface DaemonApi {
   listTabs(): ConnectedTab[];
   status(): Promise<DaemonStatus>;
-  openTab(url: string): Promise<number>;
+  openTab(url: string, browser?: string): Promise<number>;
   closeTab(tabId: number): Promise<void>;
-  isFileAccessAllowed(): Promise<boolean>;
+  isFileAccessAllowed(tabId?: number): Promise<boolean>;
   sendCommand(
     tabId: number,
     method: string,
@@ -32,7 +36,16 @@ export interface DaemonApi {
     kind: "popup" | "options" | "page";
     path?: string;
     tabId?: number;
+    browser?: string;
   }): Promise<number>;
+  /** Multi-browser: list, launch and close the browsers the daemon controls. */
+  listBrowsers(): Promise<BrowserList>;
+  launchBrowser(args: {
+    brand?: BrowserBrand;
+    headless?: boolean;
+    profile?: BrowserProfile;
+  }): Promise<BrowserInfo>;
+  closeBrowser(browserId: string): Promise<void>;
   subscribe(tabId: number, listener: CdpListener): () => void;
   onTabRemoved(listener: (tabId: number) => void): () => void;
 }

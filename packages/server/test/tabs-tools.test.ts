@@ -95,6 +95,24 @@ describe("tab tools", () => {
     expect(openTab).toHaveBeenCalledWith("https://example.com/");
   });
 
+  it("browser_open_tab forwards browser only when given", async () => {
+    const seen: unknown[] = [];
+    const ctx = makeContext({
+      openTab: (url, browser) => {
+        seen.push([url, browser]);
+        return Promise.resolve(5);
+      },
+    });
+    await tool("browser_open_tab").run(ctx, { url: "https://a/" });
+    await tool("browser_open_tab").run(ctx, { url: "https://b/", browser: "edge-1" });
+    expect(seen).toEqual([
+      ["https://a/", undefined],
+      ["https://b/", "edge-1"],
+    ]);
+    const bad = await tool("browser_open_tab").run(ctx, { url: "https://c/", browser: "" });
+    expect(bad.isError).toBe(true);
+  });
+
   it("browser_open_tab rejects non-http(s) URLs", async () => {
     const out = await tool("browser_open_tab").run(makeContext(), { url: "javascript:alert(1)" });
     expect(out.isError).toBe(true);

@@ -1,7 +1,7 @@
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../src/client/daemon-client";
-import { startInProcessDaemon } from "./helpers/in-process-daemon";
+import { StubManager, startInProcessDaemon } from "./helpers/in-process-daemon";
 
 type Daemon = Awaited<ReturnType<typeof startInProcessDaemon>>;
 let daemon: Daemon | undefined;
@@ -429,6 +429,51 @@ describe("DaemonClient", () => {
       ).rejects.toMatchObject({
         code: "INTERNAL",
       });
+    });
+  });
+
+  describe("multi-browser", () => {
+    async function connectWithManager() {
+      const manager = new StubManager();
+      daemon = await startInProcessDaemon("1.0.0", { browsers: manager });
+      client = await DaemonClient.connect({
+        paths: daemon.paths,
+        clientVersion: "1.0.0",
+        entryScript: "unused",
+        autostart: false,
+      });
+      return { manager, client };
+    }
+
+    it("launchBrowser sends the message and parses the reply", async () => {
+      const { manager, client } = await connectWithManager();
+      const info = await client.launchBrowser({ brand: "chromium", headless: false });
+      expect(info).toMatchObject({ browserId: "chromium-1", kind: "launched" });
+      expect(manager.calls).toContainEqual([
+        "launch",
+        { brand: "chromium", headless: false, profile: "default" },
+      ]);
+    });
+
+    it("lists and closes browsers", async () => {
+      const { manager, client } = await connectWithManager();
+      expect(await client.listBrowsers()).toMatchObject({ maxLaunched: 4 });
+      await client.closeBrowser("chromium-1");
+      expect(manager.calls).toContainEqual(["close", "chromium-1"]);
+    });
+
+    it("openTab includes browser only when given", async () => {
+      const { manager, client } = await connectWithManager();
+      expect(await client.openTab("https://a/", "chromium-1")).toBe(55);
+      expect(manager.calls).toContainEqual(["openTabIn", "chromium-1", "https://a/"]);
+      expect(await client.openTab("https://b/")).toBeTypeOf("number");
+      expect(manager.calls.filter((call) => call[0] === "openTabIn")).toHaveLength(1);
+    });
+
+    it("rejects an invalid launch reply", async () => {
+      const { manager, client } = await connectWithManager();
+      manager.launchBrowser = () => Promise.resolve({ nonsense: true } as never);
+      await expect(client.launchBrowser({})).rejects.toThrow();
     });
   });
 });
