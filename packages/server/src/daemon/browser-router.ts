@@ -41,6 +41,8 @@ interface TabTarget {
 interface DownloadMapping {
   downloadId: number;
   sequence: number;
+  /** The backend's own sequence when `sequence` was assigned; a change means the item updated. */
+  source: number;
 }
 
 export interface BrowserRouterOptions {
@@ -177,6 +179,13 @@ export class BrowserRouter implements BrowserBackend, BrowserManager {
 
   async closeBrowser(browserId: string): Promise<void> {
     const entry = this.#entries.get(browserId);
+    if (entry && entry === this.#primary && entry.kind === "launched") {
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        "The browser Browser Use started with cannot be closed from here",
+        { hint: "Close browsers you started with browser_launch; this one ends with the daemon." },
+      );
+    }
     if (entry?.kind !== "launched") {
       throw new BrowserUseError(
         "INVALID_ARGUMENT",
@@ -226,8 +235,16 @@ export class BrowserRouter implements BrowserBackend, BrowserManager {
       for (const item of entry.backend.listDownloads()) {
         let mapping = mappings.get(item.downloadId);
         if (!mapping) {
-          mapping = { downloadId: ++this.#nextDownload, sequence: ++this.#nextSequence };
+          mapping = {
+            downloadId: ++this.#nextDownload,
+            sequence: ++this.#nextSequence,
+            source: item.sequence,
+          };
           mappings.set(item.downloadId, mapping);
+        } else if (mapping.source !== item.sequence) {
+          // Updated since last listed (e.g. finished): waits compare sequences, so move it forward.
+          mapping.source = item.sequence;
+          mapping.sequence = ++this.#nextSequence;
         }
         merged.push({ ...item, downloadId: mapping.downloadId, sequence: mapping.sequence });
       }
@@ -461,6 +478,13 @@ export class BrowserRouter implements BrowserBackend, BrowserManager {
         const target = this.#target(tabId);
         entry = target.entry;
         local = target.local;
+        if (browser !== undefined && browser !== entry.browserId) {
+          throw new BrowserUseError(
+            "INVALID_ARGUMENT",
+            `Tab ${String(tabId)} is in browser "${entry.browserId}", not "${browser}"`,
+            { hint: "Omit browser when you pass a tabId." },
+          );
+        }
       } else if (browser === undefined) {
         const candidates = this.#withExtensions();
         const only = candidates[0];

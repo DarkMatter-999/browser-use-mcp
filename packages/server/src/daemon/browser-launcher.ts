@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { posix, win32 } from "node:path";
 import { type BrowserBrand, BrowserUseError, type InstalledBrowser } from "@browser-use/protocol";
 import { type BrowserProfile, type Paths, resolveLaunchProfileDir } from "../config";
 import type { LoadedExtension } from "../extensions/store";
@@ -76,6 +77,7 @@ export function createBrowserLauncher(
   const platform = deps.platform ?? process.platform;
   const env = deps.env ?? process.env;
   const ensureDirectory = deps.ensureDirectory ?? ensurePrivateDirectory;
+  const { join, dirname } = platform === "win32" ? win32 : posix;
   return async (request) => {
     if (!request.headless && !hasDisplay(platform, env)) {
       throw new BrowserUseError(
@@ -92,15 +94,16 @@ export function createBrowserLauncher(
     }
     const defaultBrand = (await deps.catalog.defaultBrand()) ?? request.brand;
     const profileDir = resolveLaunchProfileDir(deps.paths, request.brand, defaultBrand, platform);
-    // The launch backend refuses a profile whose parent is missing; <home>/profiles is ours to make.
-    if (request.profile === "default") await ensureDirectory(dirname(profileDir));
+    // The launch backend needs the profile's parent (a guest profile is made inside it): make it.
+    await ensureDirectory(dirname(profileDir));
     const backend = await deps.create({
       profile: request.profile,
       profileDir,
       browser,
       headless: request.headless,
       extensions: await deps.loadExtensions(request.profile),
-      downloadDir: join(deps.paths.home, "downloads"),
+      // Backends number their files from 1, so browsers sharing a directory would overwrite each other.
+      downloadDir: join(deps.paths.home, "downloads", randomUUID()),
     });
     return { backend, brand: request.brand, name: browser.browserName };
   };

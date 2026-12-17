@@ -159,8 +159,8 @@ Tools:
   (`default` or `guest`). It returns the new browser id.
 - `browser_open_tab` takes an optional `browser` id. Without it, the tab opens in the live browser if
   one is connected, otherwise in the first launched browser.
-- `browser_close_browser` closes a launched browser and its tabs. The live browser cannot be closed
-  this way.
+- `browser_close_browser` closes a browser started with `browser_launch`, and its tabs. The live
+  browser and the one started at boot cannot be closed this way.
 
 Tab ids are unique across all browsers, so every other tool (`browser_click`, `browser_snapshot` and so
 on) works unchanged on any tab. When more than one browser is running, `browser_tabs` shows which

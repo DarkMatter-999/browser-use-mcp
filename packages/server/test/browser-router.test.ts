@@ -225,6 +225,17 @@ describe("BrowserRouter ids and routing", () => {
     );
   });
 
+  it("gives a download a new sequence when its backend updates it, so waits see it finish", () => {
+    const { launched, router } = setup();
+    launched.setDownloads([{ ...download(1, 1), state: "in_progress" }]);
+    const before = router.listDownloads()[0]?.sequence ?? 0;
+    expect(router.listDownloads()[0]?.sequence).toBe(before);
+    launched.setDownloads([download(1, 2)]);
+    const after = router.listDownloads()[0];
+    expect(after?.state).toBe("complete");
+    expect(after?.sequence ?? 0).toBeGreaterThan(before);
+  });
+
   it("capabilities.extensions is true when any entry has extension ops", () => {
     const { launched, router } = setup();
     expect(router.capabilities.extensions).toBe(false);
@@ -454,6 +465,15 @@ describe("BrowserRouter lifecycle", () => {
     expect(router.listTabs()).toHaveLength(1);
   });
 
+  it("closeBrowser rejects the browser the daemon started with", async () => {
+    const primary = new FakeBrowser("headless", "Chromium");
+    const router = new BrowserRouter(entry("chromium-1", primary));
+    await expect(router.closeBrowser("chromium-1")).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+    });
+    expect(primary.closed).toBe(0);
+  });
+
   it("closeBrowser rejects live and unknown ids", async () => {
     const { router } = lifecycle();
     await expect(router.closeBrowser("live")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
@@ -538,6 +558,22 @@ describe("BrowserRouter lifecycle", () => {
       ).rejects.toMatchObject({
         code: "UNSUPPORTED_CAPABILITY",
       });
+    });
+
+    it("openExtension rejects a browser that is not the tab's browser", async () => {
+      const { router, launched } = lifecycle();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      await router.launchBrowser(request({ brand: "edge" }));
+      for (const backend of launched) backend.extensions = extOps(backend, extensionInfo("a")).ops;
+      at(launched, 0).addTab();
+      const tab = router.listTabs()[0]?.tabId ?? 0;
+      const args = { extensionId: "a".repeat(32), kind: "popup" as const, tabId: tab };
+      await expect(
+        extensionsOf(router).openExtension({ ...args, browser: "edge-1" }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(
+        extensionsOf(router).openExtension({ ...args, browser: "chromium-1" }),
+      ).resolves.toBeGreaterThan(0);
     });
 
     it("openExtension needs browser when two browsers have extensions and works when only one does", async () => {

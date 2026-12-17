@@ -99,8 +99,8 @@ describe("createBrowserLauncher", () => {
       headless: false,
       profile: "guest",
       extensions: [],
-      downloadDir: "/tmp/bu-h/downloads",
     });
+    expect(calls[0]?.downloadDir).toMatch(/^\/tmp\/bu-h\/downloads\/[0-9a-f-]{8,}$/);
     expect(extensionsAsked).toEqual(["guest"]);
     expect(result).toMatchObject({ brand: "edge", name: "Microsoft Edge" });
   });
@@ -115,12 +115,38 @@ describe("createBrowserLauncher", () => {
     ]);
   });
 
-  it("creates the parent of a persistent profile directory before launching", async () => {
+  it("creates the parent of the profile directory before launching, guest or not", async () => {
     const { launch, ensured } = launcher();
     await launch({ brand: "edge", headless: true, profile: "default" });
     await launch({ brand: "chromium", headless: true, profile: "default" });
     await launch({ brand: "edge", headless: true, profile: "guest" });
-    expect(ensured).toEqual(["/tmp/bu-h/profiles", "/tmp/bu-h"]);
+    expect(ensured).toEqual(["/tmp/bu-h/profiles", "/tmp/bu-h", "/tmp/bu-h/profiles"]);
+  });
+
+  it("gives every launch its own download directory so file names cannot collide", async () => {
+    const { launch, calls } = launcher();
+    await launch({ brand: "chromium", headless: true, profile: "default" });
+    await launch({ brand: "edge", headless: true, profile: "guest" });
+    expect(calls[0]?.downloadDir).not.toBe(calls[1]?.downloadDir);
+  });
+
+  it("builds paths for the requested platform, not the host's", async () => {
+    const calls: LaunchBackendOptions[] = [];
+    const launch = createBrowserLauncher({
+      paths: resolvePaths({ BROWSER_USE_HOME: "C:\\bu" }, "win32"),
+      catalog,
+      platform: "win32",
+      env: {},
+      ensureDirectory: () => Promise.resolve(),
+      loadExtensions: () => Promise.resolve([]),
+      create: (options) => {
+        calls.push(options);
+        return Promise.resolve(new FakeBrowser("headless", "Whatever"));
+      },
+    });
+    await launch({ brand: "edge", headless: true, profile: "default" });
+    expect(calls[0]?.profileDir).toBe("C:\\bu\\profiles\\edge");
+    expect(calls[0]?.downloadDir.startsWith("C:\\bu\\downloads\\")).toBe(true);
   });
 
   it("rejects a headed launch without a display before calling create", async () => {

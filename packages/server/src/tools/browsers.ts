@@ -40,7 +40,7 @@ export const browserTools = [
     name: "browser_close_browser",
     title: "Close browser",
     description:
-      "Close a launched browser by id (from browser_browsers) and every tab in it. The live browser connected through the extension cannot be closed here: disconnect it from the extension instead.",
+      "Close a browser started with browser_launch, by id (from browser_browsers), and every tab in it. The live browser connected through the extension cannot be closed here (disconnect it from the extension instead), and neither can the browser the daemon started with.",
     inputShape: {
       browserId: z.string().min(1).max(64).describe("Browser id from browser_browsers"),
     },
