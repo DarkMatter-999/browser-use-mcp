@@ -42,6 +42,34 @@ export const backendCapabilitiesSchema = z.object({
 });
 export type BackendCapabilities = z.infer<typeof backendCapabilitiesSchema>;
 
+export const browserBrandSchema = z.enum(["chrome", "chromium", "edge", "brave", "custom"]);
+export type BrowserBrand = z.infer<typeof browserBrandSchema>;
+
+const browserId = z.string().min(1).max(64);
+
+export const browserInfoSchema = z.object({
+  browserId,
+  kind: z.enum(["live", "launched"]),
+  brand: browserBrandSchema.optional(),
+  name: z.string().min(1).optional(),
+  headless: z.boolean().optional(),
+  profile: browserProfileSchema.optional(),
+  connected: z.boolean(),
+  tabCount: z.number().int().nonnegative(),
+  capabilities: backendCapabilitiesSchema,
+});
+export type BrowserInfo = z.infer<typeof browserInfoSchema>;
+
+export const installedBrowserSchema = z.object({ brand: browserBrandSchema, name: z.string() });
+export type InstalledBrowser = z.infer<typeof installedBrowserSchema>;
+
+export const browserListSchema = z.object({
+  browsers: z.array(browserInfoSchema),
+  installed: z.array(installedBrowserSchema),
+  maxLaunched: z.number().int().nonnegative(),
+});
+export type BrowserList = z.infer<typeof browserListSchema>;
+
 export const extensionInfoSchema = z.object({
   id: z.string().regex(/^[a-p]{32}$/),
   name: z.string(),
@@ -50,6 +78,8 @@ export const extensionInfoSchema = z.object({
   hasOptionsPage: z.boolean(),
   hasDevtoolsPage: z.boolean(),
   siteAccessGranted: z.boolean(),
+  /** Browser the extension is loaded in; set when more than one browser has extensions. */
+  browser: browserId.optional(),
 });
 export type ExtensionInfo = z.infer<typeof extensionInfoSchema>;
 
@@ -77,6 +107,7 @@ export const daemonStatusSchema = z.object({
   profile: browserProfileSchema.default("default"),
   browserName: z.string().min(1).optional(),
   fallbackReason: z.string().min(1).optional(),
+  browsers: z.array(browserInfoSchema).default([]),
   capabilities: backendCapabilitiesSchema.default({
     cdp: true,
     downloads: true,
@@ -99,7 +130,7 @@ export const ipcClientMessageSchema = z.discriminatedUnion("type", [
   ipcHelloSchema,
   z.object({ type: z.literal("status"), id }),
   z.object({ type: z.literal("listTabs"), id }),
-  z.object({ type: z.literal("openTab"), id, url: navigableUrl }),
+  z.object({ type: z.literal("openTab"), id, url: navigableUrl, browser: browserId.optional() }),
   z.object({ type: z.literal("closeTab"), id, tabId }),
   z.object({
     type: z.literal("sendCommand"),
@@ -113,7 +144,7 @@ export const ipcClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("resetToken"), id }),
   z.object({ type: z.literal("shutdown"), id }),
   z.object({ type: z.literal("listDownloads"), id }),
-  z.object({ type: z.literal("fileAccess"), id }),
+  z.object({ type: z.literal("fileAccess"), id, tabId: tabId.optional() }),
   z.object({ type: z.literal("listExtensions"), id }),
   z.object({
     type: z.literal("openDevTools"),
@@ -128,7 +159,17 @@ export const ipcClientMessageSchema = z.discriminatedUnion("type", [
     kind: z.enum(["popup", "options", "page"]),
     path: z.string().max(500).optional(),
     tabId: tabId.optional(),
+    browser: browserId.optional(),
   }),
+  z.object({ type: z.literal("listBrowsers"), id }),
+  z.object({
+    type: z.literal("launchBrowser"),
+    id,
+    brand: browserBrandSchema.optional(),
+    headless: z.boolean().optional(),
+    profile: browserProfileSchema.optional(),
+  }),
+  z.object({ type: z.literal("closeBrowser"), id, browserId }),
   z.object({ type: z.literal("subscribe"), subscriptionId, tabId }),
   z.object({ type: z.literal("subscribeRemoval"), subscriptionId }),
   z.object({ type: z.literal("unsubscribe"), subscriptionId }),

@@ -4,15 +4,22 @@ import { BrowserUseError } from "@browser-use/protocol";
 import pkg from "../../package.json" with { type: "json" };
 import { canConnect, isPipe } from "../client/ensure-daemon";
 import {
+  type BrowserConfig,
   type BrowserProfile,
   resolveBrowserConfig,
   resolveExtensionId,
   resolveExtensionsDir,
+  resolveMaxBrowsers,
   resolvePaths,
   resolvePort,
   resolveProfileDir,
 } from "../config";
+import type { BrowserBackend } from "./backend";
 import { BridgeServer } from "./bridge-server";
+import { brandOf } from "./browser-discovery";
+import { createBrowserCatalog, createBrowserLauncher } from "./browser-launcher";
+import { BrowserRouter, type RouterBrowser } from "./browser-router";
+import { LaunchedBrowserReaper } from "./launched-reaper";
 import { LaunchBackend } from "./launch-backend";
 import { ExtensionBackend } from "./extension-backend";
 import { IdleMonitor } from "./idle-monitor";
@@ -53,22 +60,40 @@ export async function loadLaunchExtensions(
   return loaded;
 }
 
+/** The browser the daemon started with: the live extension peer, or the launched `<brand>-1`. */
+export function primaryBrowser(backend: BrowserBackend, config: BrowserConfig): RouterBrowser {
+  if (backend.kind === "extension") return { browserId: "live", kind: "live", backend };
+  const brand = brandOf({ executablePath: "", browserName: backend.browserName ?? "" });
+  return {
+    browserId: `${brand}-1`,
+    kind: "launched",
+    backend,
+    brand,
+    headless: config.headless ?? true,
+    profile: config.profile,
+  };
+}
+
 export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const paths = resolvePaths(env);
   await ensurePrivateHome(paths.home);
   const log = createLogger(paths.logFile);
   const port = resolvePort(env);
   const browserConfig = resolveBrowserConfig(env);
+  // Validated up front, like the port, so a bad value fails before a browser is started.
+  const maxBrowsers = resolveMaxBrowsers(env);
   let token = await loadOrCreateToken(paths);
   const pairing = new PairingCodes();
   const limiter = new FailureLimiter();
   let shuttingDown = false;
   let selection: Awaited<ReturnType<typeof initializeBrowserBackend>> | undefined;
   let ipc: IpcServer | undefined;
+  let router: BrowserRouter | undefined;
+  let reaper: LaunchedBrowserReaper | undefined;
   let extensionBridge: BridgeServer | undefined;
   const idle = new IdleMonitor({
     idleMs: IDLE_MS,
-    isBusy: () => (ipc?.clientCount ?? 0) > 0 || (selection?.backend.listTabs().length ?? 0) > 0,
+    isBusy: () => (ipc?.clientCount ?? 0) > 0 || (router?.listTabs().length ?? 0) > 0,
     onIdle: () => void shutdown(0),
   });
 
@@ -76,7 +101,9 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<v
     if (shuttingDown) return;
     shuttingDown = true;
     idle.stop();
+    reaper?.dispose();
     await ipc?.close();
+    await router?.close();
     await selection?.close();
     await log.info("daemon stopped");
     process.exit(code);
@@ -121,8 +148,32 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<v
         }),
     });
     if (selection.fallbackReason) await log.info(selection.fallbackReason);
+    const catalog = createBrowserCatalog();
+    router = new BrowserRouter(primaryBrowser(selection.backend, browserConfig), {
+      maxLaunched: maxBrowsers,
+      catalog,
+      launch: createBrowserLauncher({
+        paths,
+        catalog,
+        loadExtensions: (profile) =>
+          loadLaunchExtensions(resolveExtensionsDir(paths), profile, log),
+        create: (options) => LaunchBackend.create(options),
+      }),
+    });
+    const activeRouter = router;
+    reaper = new LaunchedBrowserReaper({
+      close: () => activeRouter.closeRuntimeBrowsers(),
+      onError: (error) => {
+        void log.error(`closing launched browsers failed: ${String(error)}`);
+      },
+    });
+    const activeReaper = reaper;
     ipc = new IpcServer({
-      backend: selection.backend,
+      backend: router,
+      browsers: router,
+      onClientsChanged: (count) => {
+        activeReaper.clientsChanged(count);
+      },
       browserConfig,
       ...(selection.fallbackReason === undefined
         ? {}

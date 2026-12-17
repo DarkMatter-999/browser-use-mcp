@@ -42,6 +42,7 @@ export function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
         mode: "extension",
         requestedMode: "extension",
         profile: "default",
+        browsers: [],
         capabilities: {
           cdp: true,
           downloads: true,
@@ -59,6 +60,9 @@ export function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
     listExtensions: () => Promise.resolve([]),
     openDevTools: () => Promise.resolve(1),
     openExtension: () => Promise.resolve(1),
+    listBrowsers: () => Promise.resolve({ browsers: [], installed: [], maxLaunched: 4 }),
+    launchBrowser: () => Promise.reject(new Error("unexpected launchBrowser")),
+    closeBrowser: () => Promise.resolve(),
     subscribe: () => noop,
     onTabRemoved: () => noop,
     refs: memoryRefs(),

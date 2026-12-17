@@ -99,6 +99,22 @@ describe("extension tools", () => {
     ]);
   });
 
+  it("browser_extension_open forwards browser", async () => {
+    const seen: unknown[] = [];
+    const ctx = supported({
+      openExtension: (args) => {
+        seen.push(args);
+        return Promise.resolve(9);
+      },
+    });
+    await tool("browser_extension_open").run(ctx, {
+      extensionId: ID,
+      kind: "options",
+      browser: "edge-1",
+    });
+    expect(seen).toEqual([{ extensionId: ID, kind: "options", browser: "edge-1" }]);
+  });
+
   it("rejects bad arguments before touching the context", async () => {
     let touched = 0;
     const ctx = supported({

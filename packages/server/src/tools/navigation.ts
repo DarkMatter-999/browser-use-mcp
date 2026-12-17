@@ -22,7 +22,7 @@ export async function navigate(
 ): Promise<JsonValue> {
   const args = navigateSchema.parse(input);
   requireTab(ctx, args.tabId);
-  if (new URL(args.url).protocol === "file:" && !(await ctx.isFileAccessAllowed())) {
+  if (new URL(args.url).protocol === "file:" && !(await ctx.isFileAccessAllowed(args.tabId))) {
     throw new BrowserUseError("INVALID_ARGUMENT", "file: URLs are not enabled for the extension", {
       hint: "Enable 'Allow access to file URLs' for the Browser Use extension in chrome://extensions.",
     });

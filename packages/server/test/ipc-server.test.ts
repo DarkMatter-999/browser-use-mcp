@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { PROTOCOL_VERSION } from "@browser-use/protocol";
-import { startInProcessDaemon } from "./helpers/in-process-daemon";
+import { startInProcessDaemon, StubManager } from "./helpers/in-process-daemon";
 
 type Daemon = Awaited<ReturnType<typeof startInProcessDaemon>>;
 let daemon: Daemon | undefined;
@@ -459,5 +459,110 @@ describe("IpcServer", () => {
         });
       });
     });
+  });
+});
+
+describe("IpcServer multi-browser", () => {
+  async function greeted(options: Parameters<typeof startInProcessDaemon>[1] = {}) {
+    daemon = await startInProcessDaemon("1.0.0", options);
+    const c = open(daemon.paths.ipcEndpoint);
+    c.send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientVersion: "0.0.1" });
+    await c.next((m) => m.type === "helloAck");
+    return c;
+  }
+
+  it("status includes browsers from the manager", async () => {
+    const c = await greeted({ browsers: new StubManager() });
+    c.send({ type: "status", id: 1 });
+    const status = await c.next((m) => m.id === 1);
+    expect(status.value).toMatchObject({ browsers: [{ browserId: "live" }] });
+    c.socket.destroy();
+  });
+
+  it("status has an empty browsers list without a manager", async () => {
+    const c = await greeted();
+    c.send({ type: "status", id: 1 });
+    expect((await c.next((m) => m.id === 1)).value).toMatchObject({ browsers: [] });
+    c.socket.destroy();
+  });
+
+  it("openTab forwards browser to openTabIn and omits it otherwise", async () => {
+    const manager = new StubManager();
+    const c = await greeted({ browsers: manager });
+    c.send({ type: "openTab", id: 1, url: "https://a/", browser: "chromium-1" });
+    c.send({ type: "openTab", id: 2, url: "https://b/" });
+    expect((await c.next((m) => m.id === 1)).value).toBe(55);
+    expect((await c.next((m) => m.id === 2)).value).toBe(77);
+    expect(manager.calls).toEqual([["openTabIn", "chromium-1", "https://a/"]]);
+    c.socket.destroy();
+  });
+
+  it("launchBrowser applies headless true and the default profile", async () => {
+    const manager = new StubManager();
+    const c = await greeted({ browsers: manager });
+    c.send({ type: "launchBrowser", id: 1 });
+    c.send({ type: "launchBrowser", id: 2, brand: "edge", headless: false, profile: "guest" });
+    expect(await c.next((m) => m.id === 1)).toMatchObject({
+      value: { browserId: "chromium-1" },
+    });
+    await c.next((m) => m.id === 2);
+    expect(manager.calls).toEqual([
+      ["launch", { headless: true, profile: "default" }],
+      ["launch", { brand: "edge", headless: false, profile: "guest" }],
+    ]);
+    c.socket.destroy();
+  });
+
+  it("routes listBrowsers and closeBrowser to the manager", async () => {
+    const manager = new StubManager();
+    const c = await greeted({ browsers: manager });
+    c.send({ type: "listBrowsers", id: 1 });
+    c.send({ type: "closeBrowser", id: 2, browserId: "chromium-1" });
+    expect(await c.next((m) => m.id === 1)).toMatchObject({ value: { maxLaunched: 4 } });
+    expect(await c.next((m) => m.id === 2)).toMatchObject({ type: "result", value: true });
+    expect(manager.calls).toEqual([["list"], ["close", "chromium-1"]]);
+    c.socket.destroy();
+  });
+
+  it("browser messages fail INTERNAL without a manager", async () => {
+    const c = await greeted();
+    c.send({ type: "listBrowsers", id: 1 });
+    c.send({ type: "openTab", id: 2, url: "https://a/", browser: "x-1" });
+    expect(await c.next((m) => m.id === 1)).toMatchObject({
+      type: "failure",
+      error: { code: "INTERNAL" },
+    });
+    expect(await c.next((m) => m.id === 2)).toMatchObject({
+      type: "failure",
+      error: { code: "INTERNAL" },
+    });
+    c.socket.destroy();
+  });
+
+  it("fileAccess forwards the tab id to the backend", async () => {
+    const c = await greeted();
+    const seen: (number | undefined)[] = [];
+    const backend = daemon?.backend;
+    if (!backend) throw new Error("no daemon");
+    backend.isFileAccessAllowed = (tabId?: number) => {
+      seen.push(tabId);
+      return Promise.resolve(true);
+    };
+    c.send({ type: "fileAccess", id: 1, tabId: 9 });
+    c.send({ type: "fileAccess", id: 2 });
+    await c.next((m) => m.id === 2);
+    expect(seen).toEqual([9, undefined]);
+    c.socket.destroy();
+  });
+
+  it("reports client counts to onClientsChanged on connect and disconnect", async () => {
+    const counts: number[] = [];
+    const c = await greeted({ onClientsChanged: (count) => counts.push(count) });
+    expect(counts).toEqual([1]);
+    c.socket.destroy();
+    for (let i = 0; i < 50 && counts.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(counts).toEqual([1, 0]);
   });
 });

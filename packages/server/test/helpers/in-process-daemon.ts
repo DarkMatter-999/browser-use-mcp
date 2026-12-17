@@ -3,16 +3,66 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   BrowserConfig,
+  BrowserInfo,
   ConnectedTab,
   DownloadInfo,
   JsonObject,
   JsonValue,
 } from "@browser-use/protocol";
 import { type Paths, resolvePaths } from "../../src/config";
-import type { BrowserBackend, CdpEventListener, ExtensionOps } from "../../src/daemon/backend";
+import type {
+  BrowserBackend,
+  BrowserManager,
+  CdpEventListener,
+  ExtensionOps,
+  LaunchRequest,
+} from "../../src/daemon/backend";
 import { IpcServer } from "../../src/daemon/ipc-server";
 import type { Logger } from "../../src/daemon/log";
 import { PairingCodes } from "../../src/daemon/token-store";
+
+/** Records the calls an IPC server forwards to a browser manager. */
+export class StubManager implements BrowserManager {
+  calls: unknown[][] = [];
+  #info(browserId: string, kind: "live" | "launched"): BrowserInfo {
+    return {
+      browserId,
+      kind,
+      connected: true,
+      tabCount: 0,
+      capabilities: {
+        cdp: true,
+        downloads: true,
+        dialogs: true,
+        fileAccess: true,
+        pointer: true,
+        extensions: false,
+      },
+    };
+  }
+  describeBrowsers(): BrowserInfo[] {
+    return [this.#info("live", "live")];
+  }
+  listBrowsers() {
+    this.calls.push(["list"]);
+    return Promise.resolve({ browsers: this.describeBrowsers(), installed: [], maxLaunched: 4 });
+  }
+  launchBrowser(request: LaunchRequest) {
+    this.calls.push(["launch", request]);
+    return Promise.resolve(this.#info("chromium-1", "launched"));
+  }
+  closeBrowser(browserId: string) {
+    this.calls.push(["close", browserId]);
+    return Promise.resolve();
+  }
+  openTabIn(browserId: string, url: string) {
+    this.calls.push(["openTabIn", browserId, url]);
+    return Promise.resolve(55);
+  }
+  closeRuntimeBrowsers() {
+    return Promise.resolve();
+  }
+}
 
 export class StubBackend implements BrowserBackend {
   readonly kind: "extension" | "headless";
@@ -101,6 +151,8 @@ export async function startInProcessDaemon(
     browserName?: string;
     fallbackReason?: string;
     browserConfig?: BrowserConfig;
+    browsers?: BrowserManager;
+    onClientsChanged?: (count: number) => void;
   } = {},
 ) {
   const ownsHome = options.paths === undefined;
@@ -114,6 +166,10 @@ export async function startInProcessDaemon(
     backend,
     ...(options.browserConfig === undefined ? {} : { browserConfig: options.browserConfig }),
     ...(options.fallbackReason === undefined ? {} : { fallbackReason: options.fallbackReason }),
+    ...(options.browsers === undefined ? {} : { browsers: options.browsers }),
+    ...(options.onClientsChanged === undefined
+      ? {}
+      : { onClientsChanged: options.onClientsChanged }),
     pairing,
     daemonVersion: version,
     port: 38241,

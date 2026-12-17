@@ -24,7 +24,7 @@ import {
   tempDir,
 } from "./harness";
 
-// The 41 tools reported by test/registry.test.ts.
+// The 44 tools reported by test/registry.test.ts.
 const EXPECTED_TOOLS = [
   "browser_status",
   "browser_tabs",
@@ -67,6 +67,9 @@ const EXPECTED_TOOLS = [
   "browser_extensions",
   "browser_devtools_open",
   "browser_extension_open",
+  "browser_launch",
+  "browser_browsers",
+  "browser_close_browser",
 ];
 
 const PAIRING_CODE = /([A-Z2-9]{4}-[A-Z2-9]{4})/;
@@ -515,6 +518,16 @@ describe.skipIf(!chromeAvailable)(suiteName, () => {
   });
 
   it("service-worker restart recovery", async () => {
+    // Daemon tab ids are router ids, not Chrome tab ids; the popup API wants the Chrome one.
+    const chromeTabId = await popup.evaluate(async (url) => {
+      const api = (
+        globalThis as unknown as {
+          chrome: { tabs: { query(query: { url: string }): Promise<{ id?: number }[]> } };
+        }
+      ).chrome;
+      return (await api.tabs.query({ url }))[0]?.id;
+    }, fixtureUrl);
+    expect(chromeTabId).toBeTypeOf("number");
     const cdp = await browser.context.newCDPSession(popup);
     const states: string[] = [];
     cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
@@ -540,7 +553,7 @@ describe.skipIf(!chromeAvailable)(suiteName, () => {
     );
     expect(listed.tabId).toBe(tabId);
     expect(await evaluate("1 + 1")).toBe(2);
-    const status = (await popupSend(popup, { type: "get-status", tabId })) as {
+    const status = (await popupSend(popup, { type: "get-status", tabId: chromeTabId })) as {
       state: string;
       connectedCount: number;
     };

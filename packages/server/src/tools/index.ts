@@ -1,4 +1,5 @@
 import type { AnyTool } from "../mcp/define-tool";
+import { browserTools } from "./browsers";
 import { diagnosticsTools } from "./diagnostics";
 import { downloadTools } from "./downloads";
 import { emulationTools } from "./emulation";
@@ -18,6 +19,7 @@ import { waitTools } from "./wait";
 
 export const allTools: readonly AnyTool[] = [
   ...tabTools,
+  ...browserTools,
   ...evaluateTools,
   ...navigationTools,
   ...waitTools,

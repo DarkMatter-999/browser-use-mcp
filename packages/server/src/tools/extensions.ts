@@ -62,8 +62,16 @@ export const extensionTools = [
         .optional()
         .describe('Relative path inside the extension, only for kind "page", e.g. "panel.html"'),
       tabId: tabIdField.optional().describe('Page tab to open the popup for (kind "popup")'),
+      browser: z
+        .string()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe(
+          "Browser id from browser_browsers. Needed only when several browsers have extensions and no tabId says which.",
+        ),
     },
-    handler: async (ctx, { extensionId, kind, path, tabId }) => {
+    handler: async (ctx, { extensionId, kind, path, tabId, browser }) => {
       if (kind === "page" && path === undefined) {
         throw new BrowserUseError("INVALID_ARGUMENT", 'kind "page" needs a path', {
           hint: 'Pass a path inside the extension, e.g. "panel.html".',
@@ -79,6 +87,7 @@ export const extensionTools = [
           kind,
           ...(path === undefined ? {} : { path }),
           ...(tabId === undefined ? {} : { tabId }),
+          ...(browser === undefined ? {} : { browser }),
         }),
       });
     },

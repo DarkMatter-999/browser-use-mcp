@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { posix, win32 } from "node:path";
-import { BrowserUseError } from "@browser-use/protocol";
+import { BrowserUseError, type BrowserBrand } from "@browser-use/protocol";
 
 export interface DiscoveredBrowser {
   executablePath: string;
@@ -105,6 +105,62 @@ async function isExecutable(path: string, platform: NodeJS.Platform): Promise<bo
   }
 }
 
+function platformCandidates(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): DiscoveredBrowser[] {
+  const fixedCandidates =
+    platform === "linux"
+      ? linuxCandidates
+      : platform === "darwin"
+        ? macCandidates
+        : platform === "win32"
+          ? windowsCandidates(env)
+          : [];
+  return [...fixedCandidates, ...pathCandidates(platform, env)];
+}
+
+const brandsByName: Readonly<Record<string, BrowserBrand>> = {
+  "Google Chrome": "chrome",
+  Chromium: "chromium",
+  "Microsoft Edge": "edge",
+  Brave: "brave",
+  "configured browser": "custom",
+};
+
+export function brandOf(browser: DiscoveredBrowser): BrowserBrand {
+  return brandsByName[browser.browserName] ?? "custom";
+}
+
+/** Every installed whitelisted browser, the first executable per brand; `custom` leads when set. */
+export async function discoverBrowsers(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  deps: BrowserDiscoveryDeps = {
+    isExecutable: (path) => isExecutable(path, platform),
+  },
+): Promise<DiscoveredBrowser[]> {
+  const found: DiscoveredBrowser[] = [];
+  const brands = new Set<BrowserBrand>();
+  const override = env.BROWSER_USE_CHROME_PATH?.trim();
+  if (override && (await deps.isExecutable(override))) {
+    found.push({ executablePath: override, browserName: "configured browser" });
+    brands.add("custom");
+  }
+  const seen = new Set<string>();
+  for (const candidate of platformCandidates(platform, env)) {
+    if (seen.has(candidate.executablePath)) continue;
+    seen.add(candidate.executablePath);
+    const brand = brandOf(candidate);
+    if (brands.has(brand)) continue;
+    if (await deps.isExecutable(candidate.executablePath)) {
+      brands.add(brand);
+      found.push(candidate);
+    }
+  }
+  return found;
+}
+
 export async function discoverBrowser(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -122,15 +178,7 @@ export async function discoverBrowser(
     });
   }
 
-  const fixedCandidates =
-    platform === "linux"
-      ? linuxCandidates
-      : platform === "darwin"
-        ? macCandidates
-        : platform === "win32"
-          ? windowsCandidates(env)
-          : [];
-  const candidates = [...fixedCandidates, ...pathCandidates(platform, env)];
+  const candidates = platformCandidates(platform, env);
   const seen = new Set<string>();
   for (const candidate of candidates) {
     if (seen.has(candidate.executablePath)) continue;

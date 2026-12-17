@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
-import { BrowserUseError, EXTENSION_ID } from "@browser-use/protocol";
+import { BrowserUseError, EXTENSION_ID, type BrowserBrand } from "@browser-use/protocol";
 
 export const DEFAULT_BRIDGE_PORT = 38241;
+
+/** Cap on launched browsers (the primary counts, the live browser does not); 0 is unlimited. */
+export const DEFAULT_MAX_BROWSERS = 4;
 
 export type BrowserMode = "extension" | "headless" | "auto";
 export type BrowserProfile = "default" | "guest";
@@ -101,6 +104,30 @@ export function resolveExtensionsDir(
 ): string {
   const { join } = platform === "win32" ? win32 : posix;
   return join(paths.home, "extensions");
+}
+
+export function resolveMaxBrowsers(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BROWSER_USE_MAX_BROWSERS;
+  if (raw === undefined || raw === "") return DEFAULT_MAX_BROWSERS;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value)) {
+    throw new BrowserUseError(
+      "INVALID_ARGUMENT",
+      `BROWSER_USE_MAX_BROWSERS must be a non-negative integer, 0 for unlimited (got "${raw}")`,
+    );
+  }
+  return value;
+}
+
+/** Default brand keeps the original `<home>/profile`; other brands get `<home>/profiles/<brand>`. */
+export function resolveLaunchProfileDir(
+  paths: Paths,
+  brand: BrowserBrand,
+  defaultBrand: BrowserBrand,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const { join } = platform === "win32" ? win32 : posix;
+  return brand === defaultBrand ? join(paths.home, "profile") : join(paths.home, "profiles", brand);
 }
 
 export function resolveProfileDir(

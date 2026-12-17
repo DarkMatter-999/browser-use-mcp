@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import {
   BrowserUseError,
+  type BrowserBrand,
   type BrowserConfig,
+  type BrowserInfo,
+  browserInfoSchema,
+  type BrowserList,
+  browserListSchema,
   type ConnectedTab,
   type DaemonStatus,
   type DownloadInfo,
@@ -18,7 +23,7 @@ import {
   serializeIpcMessage,
 } from "@browser-use/protocol";
 import { z } from "zod";
-import type { Paths } from "../config";
+import type { BrowserProfile, Paths } from "../config";
 import { resolveBrowserConfig } from "../config";
 import {
   canConnect,
@@ -198,8 +203,12 @@ export class DaemonClient {
     return daemonStatusSchema.parse(await this.#request({ type: "status" }));
   }
 
-  async openTab(url: string): Promise<number> {
-    const value = await this.#request({ type: "openTab", url });
+  async openTab(url: string, browser?: string): Promise<number> {
+    const value = await this.#request({
+      type: "openTab",
+      url,
+      ...(browser === undefined ? {} : { browser }),
+    });
     if (typeof value !== "number")
       throw new BrowserUseError("INTERNAL", "Daemon returned an invalid tab id");
     return value;
@@ -209,8 +218,13 @@ export class DaemonClient {
     await this.#request({ type: "closeTab", tabId });
   }
 
-  async isFileAccessAllowed(): Promise<boolean> {
-    return (await this.#request({ type: "fileAccess" })) === true;
+  async isFileAccessAllowed(tabId?: number): Promise<boolean> {
+    return (
+      (await this.#request({
+        type: "fileAccess",
+        ...(tabId === undefined ? {} : { tabId }),
+      })) === true
+    );
   }
 
   sendCommand(
@@ -240,8 +254,25 @@ export class DaemonClient {
     kind: "popup" | "options" | "page";
     path?: string;
     tabId?: number;
+    browser?: string;
   }): Promise<number> {
     return this.#tabIdFrom(await this.#request({ type: "openExtension", ...args }));
+  }
+
+  async listBrowsers(): Promise<BrowserList> {
+    return browserListSchema.parse(await this.#request({ type: "listBrowsers" }));
+  }
+
+  async launchBrowser(args: {
+    brand?: BrowserBrand;
+    headless?: boolean;
+    profile?: BrowserProfile;
+  }): Promise<BrowserInfo> {
+    return browserInfoSchema.parse(await this.#request({ type: "launchBrowser", ...args }));
+  }
+
+  async closeBrowser(browserId: string): Promise<void> {
+    await this.#request({ type: "closeBrowser", browserId });
   }
 
   #tabIdFrom(value: JsonValue): number {

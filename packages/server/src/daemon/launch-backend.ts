@@ -33,6 +33,8 @@ export interface LaunchBackendOptions {
   headless?: boolean;
   /** Enabled extensions to load. Ignored for the guest profile. */
   extensions?: LoadedExtension[];
+  /** A browser already chosen by the caller; skips discovery. */
+  browser?: DiscoveredBrowser;
 }
 
 type LaunchPersistentContext = (
@@ -200,6 +202,7 @@ export class LaunchBackend implements BrowserBackend {
   readonly #downloadListeners = new Set<(downloads: DownloadInfo[]) => void>();
   readonly #downloads = new Map<number, DownloadInfo>();
   readonly #disconnected: Promise<void>;
+  readonly #disconnectListeners = new Set<() => void>();
   #resolveDisconnected!: () => void;
   readonly #removing = new Map<number, Promise<void>>();
   #extensions: ExtensionOps | undefined;
@@ -243,7 +246,7 @@ export class LaunchBackend implements BrowserBackend {
     deps: Partial<LaunchBackendDeps> = {},
   ): Promise<LaunchBackend> {
     const runtimeDeps = { ...defaultDeps(options.executablePath), ...deps };
-    const browser = await runtimeDeps.discoverBrowser();
+    const browser = options.browser ?? (await runtimeDeps.discoverBrowser());
     let profileDir = options.profileDir;
     let guestProfileDir: string | undefined;
     if (options.profile === "guest") {
@@ -560,6 +563,13 @@ export class LaunchBackend implements BrowserBackend {
     return () => this.#downloadListeners.delete(listener);
   }
 
+  onDisconnected(listener: () => void): () => void {
+    this.#disconnectListeners.add(listener);
+    return () => {
+      this.#disconnectListeners.delete(listener);
+    };
+  }
+
   async close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
     this.#closePromise = (async () => {
@@ -729,6 +739,7 @@ export class LaunchBackend implements BrowserBackend {
     if (!this.#connected) return;
     this.#connected = false;
     this.#resolveDisconnected();
+    for (const listener of this.#disconnectListeners) listener();
     for (const [tabId, tab] of this.#tabs) {
       this.#rejectPendingCommands(tabId, this.#disconnectedError());
       this.#tabs.delete(tabId);

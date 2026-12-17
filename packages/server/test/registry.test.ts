@@ -43,13 +43,16 @@ const EXPECTED = [
   "browser_extensions",
   "browser_devtools_open",
   "browser_extension_open",
+  "browser_launch",
+  "browser_browsers",
+  "browser_close_browser",
 ];
 
 describe("tool registry", () => {
-  it("exposes exactly the expected 41 tools", () => {
+  it("exposes exactly the expected 44 tools", () => {
     const names = allTools.map((t) => t.name);
     expect([...names].sort()).toEqual([...EXPECTED].sort());
-    expect(names).toHaveLength(41);
+    expect(names).toHaveLength(44);
   });
 
   it("has unique browser_-prefixed names", () => {
