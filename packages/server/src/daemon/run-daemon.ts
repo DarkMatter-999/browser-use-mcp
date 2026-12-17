@@ -80,6 +80,8 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<v
   const log = createLogger(paths.logFile);
   const port = resolvePort(env);
   const browserConfig = resolveBrowserConfig(env);
+  // Validated up front, like the port, so a bad value fails before a browser is started.
+  const maxBrowsers = resolveMaxBrowsers(env);
   let token = await loadOrCreateToken(paths);
   const pairing = new PairingCodes();
   const limiter = new FailureLimiter();
@@ -148,7 +150,7 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env): Promise<v
     if (selection.fallbackReason) await log.info(selection.fallbackReason);
     const catalog = createBrowserCatalog();
     router = new BrowserRouter(primaryBrowser(selection.backend, browserConfig), {
-      maxLaunched: resolveMaxBrowsers(env),
+      maxLaunched: maxBrowsers,
       catalog,
       launch: createBrowserLauncher({
         paths,
