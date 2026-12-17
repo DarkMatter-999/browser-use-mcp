@@ -1,11 +1,16 @@
 import type {
   BackendCapabilities,
+  BrowserBrand,
+  BrowserInfo,
+  BrowserList,
   ConnectedTab,
   DownloadInfo,
   ExtensionInfo,
+  InstalledBrowser,
   JsonObject,
   JsonValue,
 } from "@browser-use/protocol";
+import type { BrowserProfile } from "../config";
 
 export type CdpEventListener = (method: string, params: JsonObject) => void;
 
@@ -51,4 +56,34 @@ export interface BrowserBackend {
   onTabsChanged(listener: (tabs: ConnectedTab[]) => void): () => void;
   onTabRemoved(listener: (tabId: number) => void): () => void;
   onDownloadsChanged(listener: (downloads: DownloadInfo[]) => void): () => void;
+}
+
+export interface LaunchRequest {
+  brand?: BrowserBrand;
+  headless: boolean;
+  profile: BrowserProfile;
+}
+export type ResolvedLaunchRequest = LaunchRequest & { brand: BrowserBrand };
+
+export interface LaunchedBrowser {
+  backend: BrowserBackend;
+  brand: BrowserBrand;
+  name: string;
+}
+
+/** What is installed on this machine, and which brand a launch without a brand uses. */
+export interface BrowserCatalog {
+  installed(): Promise<InstalledBrowser[]>;
+  defaultBrand(): Promise<BrowserBrand | undefined>;
+}
+
+/** Runtime control of the browsers behind a router. */
+export interface BrowserManager {
+  describeBrowsers(): BrowserInfo[];
+  listBrowsers(): Promise<BrowserList>;
+  launchBrowser(request: LaunchRequest): Promise<BrowserInfo>;
+  closeBrowser(browserId: string): Promise<void>;
+  openTabIn(browserId: string, url: string): Promise<number>;
+  /** Closes browsers started with `browser_launch`; the live browser and the primary stay. */
+  closeRuntimeBrowsers(): Promise<void>;
 }

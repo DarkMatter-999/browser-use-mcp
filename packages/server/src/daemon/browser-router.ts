@@ -2,6 +2,7 @@ import {
   type BackendCapabilities,
   type BrowserBrand,
   type BrowserInfo,
+  type BrowserList,
   BrowserUseError,
   type ConnectedTab,
   type DownloadInfo,
@@ -9,7 +10,16 @@ import {
   type JsonValue,
 } from "@browser-use/protocol";
 import type { BrowserProfile } from "../config";
-import type { BrowserBackend, CdpEventListener } from "./backend";
+import type {
+  BrowserBackend,
+  BrowserCatalog,
+  BrowserManager,
+  CdpEventListener,
+  ExtensionOps,
+  LaunchedBrowser,
+  LaunchRequest,
+  ResolvedLaunchRequest,
+} from "./backend";
 
 /** One browser the router fronts: the live extension peer or a daemon-launched browser. */
 export interface RouterBrowser {
@@ -33,12 +43,22 @@ interface DownloadMapping {
   sequence: number;
 }
 
+export interface BrowserRouterOptions {
+  /** Cap on launched browsers, the primary included; 0 or unset is unlimited. */
+  maxLaunched?: number;
+  catalog?: BrowserCatalog;
+  launch?: (request: ResolvedLaunchRequest) => Promise<LaunchedBrowser>;
+}
+
 /**
  * Fronts several browsers as one `BrowserBackend`. Every sub-backend numbers its tabs from its own
  * counter, so the router hands out globally unique tab ids (never reused) and translates both ways.
  */
-export class BrowserRouter implements BrowserBackend {
+export class BrowserRouter implements BrowserBackend, BrowserManager {
   readonly #primary: RouterBrowser;
+  readonly #options: BrowserRouterOptions;
+  readonly #brandCounts = new Map<string, number>();
+  #launchQueue: Promise<unknown> = Promise.resolve();
   readonly #entries = new Map<string, RouterBrowser>();
   readonly #offs = new Map<string, (() => void)[]>();
   readonly #toTarget = new Map<number, TabTarget>();
@@ -52,8 +72,9 @@ export class BrowserRouter implements BrowserBackend {
   #nextSequence = 0;
   #closePromise: Promise<void> | undefined;
 
-  constructor(primary: RouterBrowser) {
+  constructor(primary: RouterBrowser, options: BrowserRouterOptions = {}) {
     this.#primary = primary;
+    this.#options = options;
     this.register(primary);
   }
 
@@ -85,6 +106,13 @@ export class BrowserRouter implements BrowserBackend {
       throw new BrowserUseError("INTERNAL", `Browser ${browser.browserId} is already registered`);
     }
     this.#entries.set(browser.browserId, browser);
+    const numbered = /^(.+)-(\d+)$/.exec(browser.browserId);
+    if (numbered?.[1] !== undefined && numbered[2] !== undefined) {
+      this.#brandCounts.set(
+        numbered[1],
+        Math.max(this.#brandCounts.get(numbered[1]) ?? 0, Number(numbered[2])),
+      );
+    }
     this.#toGlobal.set(browser, new Map());
     this.#downloads.set(browser, new Map());
     this.#offs.set(browser.browserId, [
@@ -130,6 +158,44 @@ export class BrowserRouter implements BrowserBackend {
       tabCount: entry.backend.listTabs().length,
       capabilities: entry.backend.capabilities,
     }));
+  }
+
+  async listBrowsers(): Promise<BrowserList> {
+    return {
+      browsers: this.describeBrowsers(),
+      installed: (await this.#options.catalog?.installed()) ?? [],
+      maxLaunched: this.#options.maxLaunched ?? 0,
+    };
+  }
+
+  /** Launches are serialised so concurrent calls cannot both take the last slot. */
+  launchBrowser(request: LaunchRequest): Promise<BrowserInfo> {
+    const run = this.#launchQueue.then(() => this.#launch(request));
+    this.#launchQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  async closeBrowser(browserId: string): Promise<void> {
+    const entry = this.#entries.get(browserId);
+    if (entry?.kind !== "launched") {
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        entry ? "The live browser cannot be closed from here" : `Unknown browser "${browserId}"`,
+        { hint: "Call browser_browsers to see the launched browsers you can close." },
+      );
+    }
+    await entry.backend.close().catch(() => undefined);
+    this.unregister(browserId);
+  }
+
+  async closeRuntimeBrowsers(): Promise<void> {
+    const runtime = [...this.#entries.values()].filter((entry) => entry.runtime === true);
+    await Promise.all(runtime.map((entry) => this.closeBrowser(entry.browserId)));
+  }
+
+  /** Extension control exists while any browser has it; calls route to the right browser. */
+  get extensions(): ExtensionOps | undefined {
+    return this.#withExtensions().length === 0 ? undefined : this.#extensionOps;
   }
 
   isConnected(): boolean {
@@ -285,6 +351,155 @@ export class BrowserRouter implements BrowserBackend {
   async #openIn(entry: RouterBrowser, url: string): Promise<number> {
     return this.#globalTab(entry, await entry.backend.openTab(url));
   }
+
+  async #launch(request: LaunchRequest): Promise<BrowserInfo> {
+    const { catalog, launch } = this.#options;
+    if (!catalog || !launch) {
+      throw new BrowserUseError("INTERNAL", "Launching browsers is not configured");
+    }
+    const installed = await catalog.installed();
+    const brand = request.brand ?? (await catalog.defaultBrand());
+    if (brand === undefined || !installed.some((item) => item.brand === brand)) {
+      const names = installed.map((item) => item.brand).join(", ") || "none";
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        `Browser "${request.brand ?? "default"}" is not installed`,
+        { hint: `Installed browsers: ${names}. Call browser_browsers to see them.` },
+      );
+    }
+    const launchedEntries = [...this.#entries.values()].filter(
+      (entry) => entry.kind === "launched",
+    );
+    const max = this.#options.maxLaunched ?? 0;
+    if (max > 0 && launchedEntries.length >= max) {
+      throw new BrowserUseError(
+        "LIMIT_EXCEEDED",
+        `Already running ${String(launchedEntries.length)} launched browsers (limit ${String(max)})`,
+        {
+          hint: "Close one with browser_close_browser, or raise BROWSER_USE_MAX_BROWSERS (0 is unlimited).",
+        },
+      );
+    }
+    if (
+      request.profile === "default" &&
+      launchedEntries.some((entry) => entry.brand === brand && entry.profile === "default")
+    ) {
+      throw new BrowserUseError(
+        "INVALID_ARGUMENT",
+        `A ${brand} browser is already using the default profile`,
+        { hint: 'Use profile "guest", or close the other browser first.' },
+      );
+    }
+
+    const launched = await launch({ ...request, brand });
+    const count = (this.#brandCounts.get(brand) ?? 0) + 1;
+    const browserId = `${brand}-${String(count)}`;
+    this.register({
+      browserId,
+      backend: launched.backend,
+      kind: "launched",
+      brand,
+      headless: request.headless,
+      profile: request.profile,
+      runtime: true,
+    });
+    const off = launched.backend.onDisconnected?.(() => {
+      this.unregister(browserId);
+    });
+    if (off) this.#offs.get(browserId)?.push(off);
+    if (!launched.backend.isConnected()) this.unregister(browserId);
+    const info = this.describeBrowsers().find((item) => item.browserId === browserId);
+    return (
+      info ?? {
+        browserId,
+        kind: "launched",
+        brand,
+        name: launched.name,
+        connected: false,
+        tabCount: 0,
+        capabilities: launched.backend.capabilities,
+      }
+    );
+  }
+
+  #withExtensions(): RouterBrowser[] {
+    return [...this.#entries.values()].filter((entry) => entry.backend.extensions !== undefined);
+  }
+
+  #opsOf(entry: RouterBrowser): ExtensionOps {
+    const ops = entry.backend.extensions;
+    if (!ops) {
+      throw new BrowserUseError(
+        "UNSUPPORTED_CAPABILITY",
+        `Extension control is not available in browser ${entry.browserId}`,
+        { hint: "Extension control needs a launched browser with at least one enabled extension." },
+      );
+    }
+    return ops;
+  }
+
+  readonly #extensionOps: ExtensionOps = {
+    listExtensions: async () => {
+      const entries = this.#withExtensions();
+      const tag = entries.length > 1;
+      const lists = await Promise.all(
+        entries.map(async (entry) =>
+          (await this.#opsOf(entry).listExtensions()).map((info) =>
+            tag ? { ...info, browser: entry.browserId } : info,
+          ),
+        ),
+      );
+      return lists.flat();
+    },
+    openDevTools: async (tabId, panel) => {
+      const { entry, local } = this.#target(tabId);
+      return this.#globalTab(entry, await this.#opsOf(entry).openDevTools(local, panel));
+    },
+    openExtension: async ({ browser, tabId, ...rest }) => {
+      let entry: RouterBrowser;
+      let local: number | undefined;
+      if (tabId !== undefined) {
+        const target = this.#target(tabId);
+        entry = target.entry;
+        local = target.local;
+      } else if (browser === undefined) {
+        const candidates = this.#withExtensions();
+        const only = candidates[0];
+        if (!only) {
+          throw new BrowserUseError(
+            "UNSUPPORTED_CAPABILITY",
+            "Extension control is not available",
+            {
+              hint: "Extension control needs a launched browser with at least one enabled extension.",
+            },
+          );
+        }
+        if (candidates.length > 1) {
+          throw new BrowserUseError(
+            "INVALID_ARGUMENT",
+            "More than one browser has extensions; say which one",
+            {
+              hint: `Pass browser: one of ${candidates.map((item) => item.browserId).join(", ")}.`,
+            },
+          );
+        }
+        entry = only;
+      } else {
+        const named = this.#entries.get(browser);
+        if (!named) {
+          throw new BrowserUseError("INVALID_ARGUMENT", `Unknown browser "${browser}"`, {
+            hint: "Call browser_browsers to see the open browsers.",
+          });
+        }
+        entry = named;
+      }
+      const opened = await this.#opsOf(entry).openExtension({
+        ...rest,
+        ...(local === undefined ? {} : { tabId: local }),
+      });
+      return this.#globalTab(entry, opened);
+    },
+  };
 
   #onLocalTabRemoved(entry: RouterBrowser, local: number): void {
     const global = this.#toGlobal.get(entry)?.get(local);

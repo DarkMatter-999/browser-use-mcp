@@ -1,5 +1,11 @@
-import type { ConnectedTab, DownloadInfo } from "@browser-use/protocol";
+import type {
+  BrowserBrand,
+  ConnectedTab,
+  DownloadInfo,
+  ExtensionInfo,
+} from "@browser-use/protocol";
 import { describe, expect, it } from "vitest";
+import type { ExtensionOps, ResolvedLaunchRequest } from "../src/daemon/backend";
 import { BrowserRouter, type RouterBrowser } from "../src/daemon/browser-router";
 import { FakeBrowser } from "./helpers/fake-browser";
 
@@ -224,5 +230,302 @@ describe("BrowserRouter ids and routing", () => {
     await router.close();
     expect(live.closed).toBe(1);
     expect(launched.closed).toBe(1);
+  });
+});
+
+const extensionInfo = (id: string): ExtensionInfo => ({
+  id: id.repeat(32).slice(0, 32),
+  name: id,
+  version: "1",
+  hasPopup: true,
+  hasOptionsPage: true,
+  hasDevtoolsPage: false,
+  siteAccessGranted: false,
+});
+
+/** Extension ops that open a surface tab (local id) in the given fake and record the call. */
+function extOps(browser: FakeBrowser, info: ExtensionInfo) {
+  const calls: unknown[] = [];
+  const ops: ExtensionOps = {
+    listExtensions: () => Promise.resolve([info]),
+    openDevTools: (tabId, panel) => {
+      calls.push({ devtools: tabId, panel });
+      return Promise.resolve(browser.addTab({ kind: "devtools_panel", parentTabId: tabId }));
+    },
+    openExtension: (args) => {
+      calls.push(args);
+      return Promise.resolve(browser.addTab({ kind: "extension_page" }));
+    },
+  };
+  return { ops, calls };
+}
+
+function at<T>(items: T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`Missing item ${String(index)}`);
+  return item;
+}
+
+function extensionsOf(router: BrowserRouter): ExtensionOps {
+  const ops = router.extensions;
+  if (!ops) throw new Error("Router has no extension ops");
+  return ops;
+}
+
+describe("BrowserRouter lifecycle", () => {
+  const catalog = {
+    installed: () =>
+      Promise.resolve([
+        { brand: "chromium" as const, name: "Chromium" },
+        { brand: "edge" as const, name: "Microsoft Edge" },
+      ]),
+    defaultBrand: () => Promise.resolve<BrowserBrand | undefined>("chromium"),
+  };
+
+  function lifecycle(options: { maxLaunched?: number; delayMs?: number } = {}) {
+    const launched: FakeBrowser[] = [];
+    const requests: ResolvedLaunchRequest[] = [];
+    const live = new FakeBrowser("extension");
+    const router = new BrowserRouter(entry("live", live, "live"), {
+      maxLaunched: options.maxLaunched ?? 0,
+      catalog,
+      launch: async (request) => {
+        requests.push(request);
+        if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+        const backend = new FakeBrowser("headless", request.brand);
+        launched.push(backend);
+        return { backend, brand: request.brand, name: request.brand };
+      },
+    });
+    return { live, router, launched, requests };
+  }
+
+  const request = (extra: Partial<ResolvedLaunchRequest> = {}) => ({
+    headless: true,
+    profile: "guest" as const,
+    ...extra,
+  });
+
+  it("registers launched browsers as chromium-1 then chromium-2", async () => {
+    const { router } = lifecycle();
+    const a = await router.launchBrowser(request({ brand: "chromium" }));
+    const b = await router.launchBrowser(request({ brand: "chromium" }));
+    expect([a.browserId, b.browserId]).toEqual(["chromium-1", "chromium-2"]);
+    expect(a).toMatchObject({
+      kind: "launched",
+      brand: "chromium",
+      headless: true,
+      profile: "guest",
+    });
+    expect(router.browser("chromium-1")?.runtime).toBe(true);
+  });
+
+  it("continues numbering after a primary named <brand>-1", async () => {
+    const primary = new FakeBrowser("headless", "Chromium");
+    const router = new BrowserRouter(
+      {
+        browserId: "chromium-1",
+        backend: primary,
+        kind: "launched",
+        brand: "chromium",
+        profile: "default",
+      },
+      {
+        catalog,
+        launch: (req) =>
+          Promise.resolve({ backend: new FakeBrowser(), brand: req.brand, name: "x" }),
+      },
+    );
+    expect((await router.launchBrowser(request({ brand: "chromium" }))).browserId).toBe(
+      "chromium-2",
+    );
+  });
+
+  it("uses the default brand when none is given", async () => {
+    const { router, requests } = lifecycle();
+    await router.launchBrowser(request());
+    expect(requests[0]?.brand).toBe("chromium");
+  });
+
+  it("rejects a brand that is not installed and lists the installed ones", async () => {
+    const { router } = lifecycle();
+    await expect(router.launchBrowser(request({ brand: "brave" }))).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      hint: expect.stringContaining("chromium") as string,
+    });
+  });
+
+  it("counts the primary against the cap and rejects with LIMIT_EXCEEDED", async () => {
+    const primary = new FakeBrowser("headless", "Chromium");
+    const router = new BrowserRouter(
+      {
+        browserId: "chromium-1",
+        backend: primary,
+        kind: "launched",
+        brand: "chromium",
+        profile: "default",
+      },
+      {
+        maxLaunched: 2,
+        catalog,
+        launch: (req) =>
+          Promise.resolve({ backend: new FakeBrowser(), brand: req.brand, name: "x" }),
+      },
+    );
+    await router.launchBrowser(request({ brand: "chromium" }));
+    await expect(router.launchBrowser(request({ brand: "chromium" }))).rejects.toMatchObject({
+      code: "LIMIT_EXCEEDED",
+      hint: expect.stringContaining("BROWSER_USE_MAX_BROWSERS") as string,
+    });
+  });
+
+  it("treats a cap of 0 as unlimited", async () => {
+    const { router } = lifecycle({ maxLaunched: 0 });
+    for (let i = 0; i < 6; i += 1) await router.launchBrowser(request({ brand: "chromium" }));
+    expect(router.describeBrowsers()).toHaveLength(7);
+  });
+
+  it("with one slot left, two concurrent launches: one resolves, one is LIMIT_EXCEEDED", async () => {
+    const { router } = lifecycle({ maxLaunched: 1, delayMs: 20 });
+    const results = await Promise.allSettled([
+      router.launchBrowser(request({ brand: "chromium" })),
+      router.launchBrowser(request({ brand: "edge" })),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({ reason: { code: "LIMIT_EXCEEDED" } });
+  });
+
+  it("rejects a second default-profile launch of a brand but allows a guest of it", async () => {
+    const { router } = lifecycle();
+    await router.launchBrowser(request({ brand: "chromium", profile: "default" }));
+    await expect(
+      router.launchBrowser(request({ brand: "chromium", profile: "default" })),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      router.launchBrowser(request({ brand: "chromium", profile: "guest" })),
+    ).resolves.toMatchObject({ browserId: "chromium-2" });
+  });
+
+  it("closeBrowser removes the browser and its tabs and leaves others working", async () => {
+    const { live, router, launched } = lifecycle();
+    await router.launchBrowser(request({ brand: "chromium" }));
+    live.addTab();
+    launched[0]?.addTab();
+    const gone = router.listTabs()[1]?.tabId ?? 0;
+    await router.closeBrowser("chromium-1");
+    expect(launched[0]?.closed).toBe(1);
+    expect(router.describeBrowsers().map((info) => info.browserId)).toEqual(["live"]);
+    await expect(router.sendCommand(gone, "Page.reload", {}, 1000)).rejects.toMatchObject({
+      code: "TAB_NOT_CONNECTED",
+    });
+    expect(router.listTabs()).toHaveLength(1);
+  });
+
+  it("closeBrowser rejects live and unknown ids", async () => {
+    const { router } = lifecycle();
+    await expect(router.closeBrowser("live")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(router.closeBrowser("nope-1")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+  });
+
+  it("unregisters a browser whose backend disconnects, and its tab ids stop working", async () => {
+    const { router, launched } = lifecycle();
+    await router.launchBrowser(request({ brand: "chromium" }));
+    launched[0]?.addTab();
+    const gone = router.listTabs()[0]?.tabId ?? 0;
+    const removed: number[] = [];
+    router.onTabRemoved((tabId) => removed.push(tabId));
+    launched[0]?.disconnect();
+    expect(removed).toEqual([gone]);
+    expect(router.describeBrowsers().map((info) => info.browserId)).toEqual(["live"]);
+    await expect(router.sendCommand(gone, "x", {}, 1)).rejects.toMatchObject({
+      code: "TAB_NOT_CONNECTED",
+    });
+  });
+
+  it("closeRuntimeBrowsers closes only runtime entries", async () => {
+    const { live, router, launched } = lifecycle();
+    const other = new FakeBrowser("headless");
+    router.register({ browserId: "edge-9", backend: other, kind: "launched", brand: "edge" });
+    await router.launchBrowser(request({ brand: "chromium" }));
+    await router.closeRuntimeBrowsers();
+    expect(launched[0]?.closed).toBe(1);
+    expect(other.closed).toBe(0);
+    expect(live.closed).toBe(0);
+    expect(router.describeBrowsers().map((info) => info.browserId)).toEqual(["live", "edge-9"]);
+  });
+
+  it("listBrowsers includes installed brands and maxLaunched", async () => {
+    const { router } = lifecycle({ maxLaunched: 3 });
+    const list = await router.listBrowsers();
+    expect(list.maxLaunched).toBe(3);
+    expect(list.installed.map((item) => item.brand)).toEqual(["chromium", "edge"]);
+    expect(list.browsers.map((info) => info.browserId)).toEqual(["live"]);
+  });
+
+  describe("extension ops", () => {
+    it("is undefined until some browser has extension ops", async () => {
+      const { router, launched } = lifecycle();
+      expect(router.extensions).toBeUndefined();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      at(launched, 0).extensions = extOps(at(launched, 0), extensionInfo("a")).ops;
+      expect(router.extensions).toBeDefined();
+    });
+
+    it("listExtensions tags results with browser when several browsers have extensions", async () => {
+      const { router, launched } = lifecycle();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      await router.launchBrowser(request({ brand: "edge" }));
+      at(launched, 0).extensions = extOps(at(launched, 0), extensionInfo("a")).ops;
+      at(launched, 1).extensions = extOps(at(launched, 1), extensionInfo("b")).ops;
+      const list = await extensionsOf(router).listExtensions();
+      expect(list.map((item) => item.browser)).toEqual(["chromium-1", "edge-1"]);
+    });
+
+    it("openDevTools routes to the tab's browser and returns a global id", async () => {
+      const { live, router, launched } = lifecycle();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      const ext = extOps(at(launched, 0), extensionInfo("a"));
+      at(launched, 0).extensions = ext.ops;
+      live.addTab();
+      at(launched, 0).addTab();
+      const page = router.listTabs()[1]?.tabId ?? 0;
+      const surface = await extensionsOf(router).openDevTools(page, "Panel");
+      expect(ext.calls).toEqual([{ devtools: 1, panel: "Panel" }]);
+      const tabs = router.listTabs();
+      expect(tabs.find((tab) => tab.tabId === surface)?.parentTabId).toBe(page);
+    });
+
+    it("openDevTools on a tab of a browser without extensions is UNSUPPORTED_CAPABILITY", async () => {
+      const { live, router, launched } = lifecycle();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      at(launched, 0).extensions = extOps(at(launched, 0), extensionInfo("a")).ops;
+      live.addTab();
+      await expect(
+        extensionsOf(router).openDevTools(router.listTabs()[0]?.tabId ?? 0),
+      ).rejects.toMatchObject({
+        code: "UNSUPPORTED_CAPABILITY",
+      });
+    });
+
+    it("openExtension needs browser when two browsers have extensions and works when only one does", async () => {
+      const { router, launched } = lifecycle();
+      await router.launchBrowser(request({ brand: "chromium" }));
+      const first = extOps(at(launched, 0), extensionInfo("a"));
+      at(launched, 0).extensions = first.ops;
+      const args = { extensionId: "a".repeat(32), kind: "options" as const };
+      await expect(extensionsOf(router).openExtension(args)).resolves.toBeGreaterThan(0);
+      expect(first.calls).toHaveLength(1);
+
+      await router.launchBrowser(request({ brand: "edge" }));
+      const second = extOps(at(launched, 1), extensionInfo("b"));
+      at(launched, 1).extensions = second.ops;
+      await expect(extensionsOf(router).openExtension(args)).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+        hint: expect.stringContaining("edge-1") as string,
+      });
+      await extensionsOf(router).openExtension({ ...args, browser: "edge-1" });
+      expect(second.calls).toHaveLength(1);
+    });
   });
 });
