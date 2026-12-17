@@ -2,10 +2,13 @@ import { EXTENSION_ID } from "@browser-use/protocol";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_BRIDGE_PORT,
+  DEFAULT_MAX_BROWSERS,
   pointerEnabled,
   resolveBrowserConfig,
   resolveExtensionsDir,
   resolveExtensionId,
+  resolveLaunchProfileDir,
+  resolveMaxBrowsers,
   resolvePaths,
   resolvePort,
   resolveProfileDir,
@@ -149,5 +152,50 @@ describe("resolveExtensionsDir", () => {
     expect(
       resolveExtensionsDir(resolvePaths({ BROWSER_USE_HOME: "C:\\bu" }, "win32"), "win32"),
     ).toBe("C:\\bu\\extensions");
+  });
+});
+
+describe("resolveMaxBrowsers", () => {
+  it("defaults to 4, also for an empty string", () => {
+    expect(DEFAULT_MAX_BROWSERS).toBe(4);
+    expect(resolveMaxBrowsers({})).toBe(4);
+    expect(resolveMaxBrowsers({ BROWSER_USE_MAX_BROWSERS: "" })).toBe(4);
+  });
+
+  it("accepts 0 as unlimited and other non-negative integers", () => {
+    expect(resolveMaxBrowsers({ BROWSER_USE_MAX_BROWSERS: "0" })).toBe(0);
+    expect(resolveMaxBrowsers({ BROWSER_USE_MAX_BROWSERS: "7" })).toBe(7);
+  });
+
+  it.each(["-1", "abc", "2.5"])("rejects %j with INVALID_ARGUMENT naming the variable", (raw) => {
+    expect(() => resolveMaxBrowsers({ BROWSER_USE_MAX_BROWSERS: raw })).toThrow(
+      expect.objectContaining({
+        code: "INVALID_ARGUMENT",
+        message: expect.stringContaining("BROWSER_USE_MAX_BROWSERS") as string,
+      }) as Error,
+    );
+  });
+});
+
+describe("resolveLaunchProfileDir", () => {
+  const linux = resolvePaths({ BROWSER_USE_HOME: "/tmp/bu-x" }, "linux");
+
+  it("keeps <home>/profile for the default brand", () => {
+    expect(resolveLaunchProfileDir(linux, "chromium", "chromium", "linux")).toBe(
+      "/tmp/bu-x/profile",
+    );
+  });
+
+  it("uses <home>/profiles/<brand> for another brand", () => {
+    expect(resolveLaunchProfileDir(linux, "edge", "chromium", "linux")).toBe(
+      "/tmp/bu-x/profiles/edge",
+    );
+  });
+
+  it("joins with backslashes on win32", () => {
+    const win = resolvePaths({ BROWSER_USE_HOME: "C:\\bu" }, "win32");
+    expect(resolveLaunchProfileDir(win, "brave", "chrome", "win32")).toBe(
+      "C:\\bu\\profiles\\brave",
+    );
   });
 });
