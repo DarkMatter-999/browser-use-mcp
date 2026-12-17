@@ -31,6 +31,7 @@ describe("tab tools", () => {
       mode: "extension" as const,
       requestedMode: "extension" as const,
       profile: "default" as const,
+      browsers: [],
       capabilities: {
         cdp: true,
         downloads: true,
@@ -70,6 +71,7 @@ describe("tab tools", () => {
           mode: "extension" as const,
           requestedMode: "extension" as const,
           profile: "default" as const,
+          browsers: [],
           capabilities: {
             cdp: true,
             downloads: true,

@@ -4,6 +4,8 @@ import { BrowserUseError, errorPayloadSchema } from "../src/errors";
 import {
   browserConfigSchema,
   backendCapabilitiesSchema,
+  browserInfoSchema,
+  browserListSchema,
   extensionInfoSchema,
   daemonStatusSchema,
   type IpcClientMessage,
@@ -167,7 +169,7 @@ describe("daemonStatusSchema", () => {
   };
 
   it("parses a full status", () => {
-    expect(daemonStatusSchema.parse(status)).toEqual(status);
+    expect(daemonStatusSchema.parse(status)).toEqual({ ...status, browsers: [] });
   });
 
   it("rejects mode launch", () => {
@@ -191,7 +193,7 @@ describe("daemonStatusSchema", () => {
         extensions: false,
       },
     };
-    expect(daemonStatusSchema.parse(headlessStatus)).toEqual(headlessStatus);
+    expect(daemonStatusSchema.parse(headlessStatus)).toEqual({ ...headlessStatus, browsers: [] });
   });
 });
 
@@ -296,5 +298,93 @@ describe("extension control messages", () => {
       siteAccessGranted: false,
     };
     expect(extensionInfoSchema.parse(info)).toEqual(info);
+  });
+});
+
+describe("multi-browser messages", () => {
+  const parse = (message: object) =>
+    parseIpcClientMessage(JSON.stringify({ ...message, protocolVersion: PROTOCOL_VERSION }));
+  const capabilities = {
+    cdp: true,
+    downloads: true,
+    dialogs: true,
+    fileAccess: true,
+    pointer: true,
+    extensions: false,
+  };
+  const status = {
+    daemonVersion: "0.1.0",
+    pid: 123,
+    port: 9222,
+    paired: true,
+    extensionConnected: false,
+    tabs: [],
+    mode: "headless",
+    requestedMode: "headless",
+    profile: "default",
+  };
+
+  it("status without browsers parses to an empty list", () => {
+    expect(daemonStatusSchema.parse(status).browsers).toEqual([]);
+  });
+
+  it("parses a browser info and a browser list", () => {
+    const info = {
+      browserId: "chromium-1",
+      kind: "launched" as const,
+      brand: "chromium" as const,
+      name: "Chromium",
+      headless: true,
+      profile: "guest" as const,
+      connected: true,
+      tabCount: 2,
+      capabilities,
+    };
+    expect(browserInfoSchema.parse(info)).toEqual(info);
+    const list = {
+      browsers: [info],
+      installed: [{ brand: "chromium", name: "Chromium" }],
+      maxLaunched: 4,
+    };
+    expect(browserListSchema.parse(list)).toEqual(list);
+    expect(daemonStatusSchema.parse({ ...status, browsers: [info] }).browsers).toEqual([info]);
+  });
+
+  it("parses launchBrowser with only an id", () => {
+    expect(parse({ type: "launchBrowser", id: 1 })).toMatchObject({ type: "launchBrowser" });
+    expect(
+      parse({ type: "launchBrowser", id: 1, brand: "brave", headless: false, profile: "guest" }),
+    ).toMatchObject({ brand: "brave", headless: false, profile: "guest" });
+  });
+
+  it("rejects launchBrowser with an unknown brand", () => {
+    expect(() => parse({ type: "launchBrowser", id: 1, brand: "firefox" })).toThrow(
+      BrowserUseError,
+    );
+  });
+
+  it("parses openTab with and without browser", () => {
+    expect(parse({ type: "openTab", id: 1, url: "about:blank" })).not.toHaveProperty("browser");
+    expect(parse({ type: "openTab", id: 1, url: "about:blank", browser: "live" })).toMatchObject({
+      browser: "live",
+    });
+  });
+
+  it("parses closeBrowser requiring browserId, listBrowsers, fileAccess tabId and openExtension browser", () => {
+    expect(parse({ type: "closeBrowser", id: 1, browserId: "chrome-1" })).toMatchObject({
+      browserId: "chrome-1",
+    });
+    expect(() => parse({ type: "closeBrowser", id: 1 })).toThrow(BrowserUseError);
+    expect(parse({ type: "listBrowsers", id: 1 })).toMatchObject({ type: "listBrowsers" });
+    expect(parse({ type: "fileAccess", id: 1, tabId: 3 })).toMatchObject({ tabId: 3 });
+    expect(
+      parse({
+        type: "openExtension",
+        id: 1,
+        extensionId: "a".repeat(32),
+        kind: "options",
+        browser: "edge-1",
+      }),
+    ).toMatchObject({ browser: "edge-1" });
   });
 });

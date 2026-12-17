@@ -200,3 +200,11 @@ describe("connected tab surfaces", () => {
     expect(connectedTabSchema.safeParse({ ...base, kind: "frame" }).success).toBe(false);
   });
 });
+
+describe("connected tab browser field", () => {
+  it("parses a tab with a browser id and rejects an empty one", () => {
+    const tab = { tabId: 1, url: "about:blank", title: "", browser: "chromium-1" };
+    expect(connectedTabSchema.parse(tab)).toEqual(tab);
+    expect(connectedTabSchema.safeParse({ ...tab, browser: "" }).success).toBe(false);
+  });
+});

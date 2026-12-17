@@ -131,6 +131,7 @@ export class IpcServer {
       ...(this.#deps.fallbackReason === undefined
         ? {}
         : { fallbackReason: this.#deps.fallbackReason }),
+      browsers: [],
       capabilities: backend.capabilities,
     };
   }

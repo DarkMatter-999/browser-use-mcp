@@ -42,6 +42,7 @@ export function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
         mode: "extension",
         requestedMode: "extension",
         profile: "default",
+        browsers: [],
         capabilities: {
           cdp: true,
           downloads: true,

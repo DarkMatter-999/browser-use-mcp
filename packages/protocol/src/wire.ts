@@ -46,6 +46,8 @@ export const connectedTabSchema = z.object({
     .regex(/^[a-p]{32}$/)
     .optional(),
   parentTabId: tabId.optional(),
+  /** Id of the browser the tab belongs to; set only while more than one browser is open. */
+  browser: z.string().min(1).max(64).optional(),
 });
 export type ConnectedTab = z.infer<typeof connectedTabSchema>;
 
