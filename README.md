@@ -7,8 +7,7 @@ pages, click, type, upload and download files, handle dialogs, and inspect conso
 activity.
 
 > **Status: pre-release.** It is built and tested, but not published yet. Today you run it from a
-> local build (see [Install](#install)). Tested on Linux with Chromium and Brave; macOS and Windows
-> are covered by CI but not yet by manual runs.
+> local build (see [Install](#install)).
 
 ## How it works
 
@@ -178,8 +177,7 @@ Things worth knowing:
   disconnects. The browser started at boot, and the live browser, are left alone.
 - **Visible browsers** need a display (`DISPLAY` or `WAYLAND_DISPLAY` on Linux); otherwise a
   `headless: false` launch is refused.
-- **Extension control** (see below) applies to each launched browser; the live browser has none. It is
-  verified on Chromium only. Several browsers with extensions need the `browser` argument (or a `tabId`)
+- **Extension control** (see below) applies to each launched browser; the live browser has none. Several browsers with extensions need the `browser` argument (or a `tabId`)
   on `browser_extension_open` to say which one.
 - **Guest profiles.** Some Chromium builds start a headless guest browser but refuse to open tabs in it;
   prefer `default` profiles for the browsers you want to drive.
@@ -261,11 +259,10 @@ page a panel belongs to closes the panel too.
   same local connection.
 - **Extensions are third-party code** running with access to the sites the agent visits. Only add ones
   you trust.
-- **How extensions are loaded, and what is verified.** Extensions are loaded after the browser starts,
+- **How extensions are loaded.** Extensions are loaded after the browser starts,
   through the DevTools pipe (`Extensions.loadUnpacked`), the route Google documents for stable Chrome
   now that branded Chrome 137 and later ignores `--load-extension`. They are loaded again on every
-  launch. Verified on Chromium on Linux. Branded Google Chrome, Edge, Brave, macOS and Windows should
-  work the same way but have not been tried.
+  launch.
 - **Visible windows.** With `BROWSER_USE_HEADLESS=0`, opening a popup needs the browser window to have
   focus; on Wayland desktops you may need to click the window once. Headless mode does not have this
   problem.
