@@ -773,7 +773,9 @@ describe("LaunchBackend", () => {
         ),
       ).rejects.toMatchObject({
         code: "INTERNAL",
-        message: expect.stringContaining("one") as string,
+        message: expect.stringMatching(
+          /"one".*zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.*abcdefghijklmnopabcdefghijklmnop/,
+        ) as string,
       });
       expect(context.closed).toBe(true);
     });

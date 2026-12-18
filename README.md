@@ -255,14 +255,17 @@ page a panel belongs to closes the panel too.
   least one extension is enabled, any process running on your machine can connect to it and control
   that browser and read everything in it, including its logged-in sessions. With no enabled
   extensions the browser is started exactly as before, with no port. Extensions are also loaded with
-  Chrome's `--enable-unsafe-extension-debugging` switch, which exposes extension debugging to that
-  same local connection.
+  Chrome's `--enable-unsafe-extension-debugging` switch, which Chrome requires before it lets a
+  DevTools client load extensions.
 - **Extensions are third-party code** running with access to the sites the agent visits. Only add ones
   you trust.
-- **How extensions are loaded.** Extensions are loaded after the browser starts,
-  through the DevTools pipe (`Extensions.loadUnpacked`), the route Google documents for stable Chrome
-  now that branded Chrome 137 and later ignores `--load-extension`. They are loaded again on every
-  launch.
+- **How extensions are loaded.** Extensions are loaded after the browser starts, through the DevTools
+  pipe (`Extensions.loadUnpacked`), the route Puppeteer documents for stable Chrome now that branded
+  Chrome 137 and later ignores `--load-extension`. They are loaded again on every launch.
+- **Extensions installed by hand also run.** Browser Use loads only the extensions you added with
+  `extensions add` and left enabled. Chrome no longer lets it restrict the browser to that list, so an
+  extension you installed yourself into the Browser Use profile (for example from a visible window) also
+  runs while at least one managed extension is enabled. With none enabled, all extensions are off.
 - **Visible windows.** With `BROWSER_USE_HEADLESS=0`, opening a popup needs the browser window to have
   focus; on Wayland desktops you may need to click the window once. Headless mode does not have this
   problem.
