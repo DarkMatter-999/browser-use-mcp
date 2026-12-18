@@ -256,11 +256,16 @@ page a panel belongs to closes the panel too.
   port on `127.0.0.1` (random port, loopback only, never reachable from other machines). While at
   least one extension is enabled, any process running on your machine can connect to it and control
   that browser and read everything in it, including its logged-in sessions. With no enabled
-  extensions the browser is started exactly as before, with no port.
+  extensions the browser is started exactly as before, with no port. Extensions are also loaded with
+  Chrome's `--enable-unsafe-extension-debugging` switch, which exposes extension debugging to that
+  same local connection.
 - **Extensions are third-party code** running with access to the sites the agent visits. Only add ones
   you trust.
-- **Verified on Chromium on Linux.** Branded Google Chrome 137 and later ignores the flag used to load
-  extensions; use Chromium or Chrome for Testing. Edge, Brave, macOS and Windows have not been tried.
+- **How extensions are loaded, and what is verified.** Extensions are loaded after the browser starts,
+  through the DevTools pipe (`Extensions.loadUnpacked`), the route Google documents for stable Chrome
+  now that branded Chrome 137 and later ignores `--load-extension`. They are loaded again on every
+  launch. Verified on Chromium on Linux. Branded Google Chrome, Edge, Brave, macOS and Windows should
+  work the same way but have not been tried.
 - **Visible windows.** With `BROWSER_USE_HEADLESS=0`, opening a popup needs the browser window to have
   focus; on Wayland desktops you may need to click the window once. Headless mode does not have this
   problem.
