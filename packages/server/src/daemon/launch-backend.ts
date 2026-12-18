@@ -20,6 +20,7 @@ import type { BrowserBackend, CdpEventListener, ExtensionOps } from "./backend";
 import { BrowserCdp, readDevToolsEndpoint } from "./browser-cdp";
 import type { CdpSessionLike } from "./cdp-session";
 import { prepareDevToolsPreferences } from "./devtools-preferences";
+import { loadUnpackedExtension } from "./extension-loader";
 import { ExtensionSurfaces } from "./extension-surfaces";
 import type { LoadedExtension } from "../extensions/store";
 
@@ -45,6 +46,8 @@ type LaunchPersistentContext = (
 export interface LaunchBackendDeps {
   discoverBrowser(): Promise<DiscoveredBrowser>;
   launchPersistentContext: LaunchPersistentContext;
+  /** Loads an unpacked extension into the launched browser and returns the id it was given. */
+  loadUnpackedExtension: (context: BrowserContext, dir: string) => Promise<string>;
   /** Connects the raw browser-level CDP client once the launched browser publishes its endpoint. */
   connectBrowserCdp(profileDir: string): Promise<BrowserCdp>;
   makeGuestProfileDir(persistentProfileDir: string): Promise<string>;
@@ -161,6 +164,7 @@ const defaultDeps = (executablePath?: string): LaunchBackendDeps => ({
     }),
   launchPersistentContext: (userDataDir, options) =>
     chromium.launchPersistentContext(userDataDir, options),
+  loadUnpackedExtension,
   connectBrowserCdp: async (profileDir) =>
     BrowserCdp.connect(await readDevToolsEndpoint(profileDir)),
   makeGuestProfileDir: (profileDir) => mkdtemp(join(dirname(profileDir), "guest-")),
@@ -255,17 +259,6 @@ export class LaunchBackend implements BrowserBackend {
     }
 
     const extensions = options.profile === "guest" ? [] : (options.extensions ?? []);
-    const badDir = extensions.find((extension) => extension.dir.includes(","));
-    if (badDir !== undefined) {
-      throw new BrowserUseError(
-        "INVALID_ARGUMENT",
-        `Extension directory contains a comma and cannot be loaded: ${badDir.dir}`,
-        {
-          hint: "Chromium separates extension paths with commas; move BROWSER_USE_HOME to a path without one.",
-        },
-      );
-    }
-    const extensionDirs = extensions.map((extension) => extension.dir).join(",");
 
     let launchedContext: BrowserContext | undefined;
     let cdp: BrowserCdp | undefined;
@@ -288,8 +281,9 @@ export class LaunchBackend implements BrowserBackend {
               ? ["--guest"]
               : extensions.length > 0
                 ? [
-                    `--disable-extensions-except=${extensionDirs}`,
-                    `--load-extension=${extensionDirs}`,
+                    // Extensions are loaded over the pipe after launch; --load-extension is ignored by
+                    // branded Chrome 137+. The debugging port serves the surfaces, not the loading.
+                    "--enable-unsafe-extension-debugging",
                     "--remote-debugging-port=0",
                     "--window-size=1600,1000",
                   ]
@@ -304,6 +298,18 @@ export class LaunchBackend implements BrowserBackend {
         !(await runtimeDeps.verifyGuestProfile(launchedContext, browser, profileDir))
       ) {
         throw unsupportedGuestSession();
+      }
+      for (const extension of extensions) {
+        const loadedId = await runtimeDeps.loadUnpackedExtension(launchedContext, extension.dir);
+        if (loadedId !== extension.id) {
+          throw new BrowserUseError(
+            "INTERNAL",
+            `The browser loaded "${extension.name}" as ${loadedId}, but ${extension.id} was expected`,
+            {
+              hint: "Remove the extension (browseruse-mcp extensions remove <name>) and add it again.",
+            },
+          );
+        }
       }
       if (extensions.length > 0) {
         try {
