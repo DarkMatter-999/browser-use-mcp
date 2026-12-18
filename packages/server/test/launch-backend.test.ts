@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserUseError } from "@browser-use/protocol";
 import type { BrowserContext } from "playwright-core";
 import type { ExtensionOps } from "../src/daemon/backend";
 import type { BrowserCdp } from "../src/daemon/browser-cdp";
@@ -649,31 +650,147 @@ describe("LaunchBackend", () => {
       return { cdp, closed };
     }
 
-    it("adds extension arguments, the debugging port and ignoreDefaultArgs only when extensions are enabled", async () => {
+    const loadOk: LaunchBackendDeps["loadUnpackedExtension"] = () =>
+      Promise.resolve("abcdefghijklmnopabcdefghijklmnop");
+
+    it("adds the unsafe-debugging flag, the debugging port and ignoreDefaultArgs only when extensions are enabled", async () => {
       const { cdp } = fakeCdp();
       const { backend, launchCalls } = await createFixture(
         "default",
         { extensions: [ext("one"), ext("two")] },
-        { connectBrowserCdp: () => Promise.resolve(cdp) },
+        { connectBrowserCdp: () => Promise.resolve(cdp), loadUnpackedExtension: loadOk },
       );
       const options = launchCalls[0]?.options;
       expect(options?.ignoreDefaultArgs).toEqual(["--disable-extensions"]);
       expect(options?.args).toEqual([
-        "--disable-extensions-except=/ext/one,/ext/two",
-        "--load-extension=/ext/one,/ext/two",
+        "--enable-unsafe-extension-debugging",
         "--remote-debugging-port=0",
         "--window-size=1600,1000",
       ]);
+      expect(JSON.stringify(options)).not.toContain("load-extension");
+      expect(JSON.stringify(options)).not.toContain("disable-extensions-except");
       expect(backend.loadedExtensions.map((item) => item.name)).toEqual(["one", "two"]);
       await backend.close();
     });
 
+    it("loads each extension once, in order, before connecting the debugging client", async () => {
+      const { cdp } = fakeCdp();
+      const order: string[] = [];
+      const { backend } = await createFixture(
+        "default",
+        { extensions: [ext("one"), ext("two")] },
+        {
+          loadUnpackedExtension: (_context, dir) => {
+            order.push(`load:${dir}`);
+            return loadOk(_context, dir);
+          },
+          connectBrowserCdp: () => {
+            order.push("connect");
+            return Promise.resolve(cdp);
+          },
+        },
+      );
+      expect(order).toEqual(["load:/ext/one", "load:/ext/two", "connect"]);
+      await backend.close();
+    });
+
+    it("loads an extension whose directory contains a comma", async () => {
+      const { cdp } = fakeCdp();
+      const dirs: string[] = [];
+      const { backend } = await createFixture(
+        "default",
+        { extensions: [{ ...ext("one"), dir: "/ext/a,b" }] },
+        {
+          loadUnpackedExtension: (context, dir) => {
+            dirs.push(dir);
+            return loadOk(context, dir);
+          },
+          connectBrowserCdp: () => Promise.resolve(cdp),
+        },
+      );
+      expect(dirs).toEqual(["/ext/a,b"]);
+      await backend.close();
+    });
+
+    it("fails the launch and closes the browser when an extension cannot be loaded", async () => {
+      let connected = 0;
+      const context = new FakeContext();
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-loadfail-"));
+      tempDirs.push(home);
+      const loaded: string[] = [];
+      await expect(
+        LaunchBackend.create(
+          {
+            profile: "default",
+            profileDir: join(home, "profile"),
+            executablePath: "/usr/bin/chromium",
+            downloadDir: join(home, "downloads"),
+            extensions: [ext("one"), ext("two")],
+          },
+          {
+            discoverBrowser: () =>
+              Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+            launchPersistentContext: () => Promise.resolve(context as unknown as BrowserContext),
+            loadUnpackedExtension: (loadContext, dir) => {
+              if (dir === "/ext/two") {
+                return Promise.reject(new BrowserUseError("INTERNAL", "refused"));
+              }
+              loaded.push(dir);
+              return loadOk(loadContext, dir);
+            },
+            connectBrowserCdp: () => {
+              connected += 1;
+              return Promise.reject(new Error("must not connect"));
+            },
+          },
+        ),
+      ).rejects.toMatchObject({ code: "INTERNAL" });
+      expect(loaded).toEqual(["/ext/one"]);
+      expect(context.closed).toBe(true);
+      expect(connected).toBe(0);
+    });
+
+    it("fails the launch when the browser assigns a different id", async () => {
+      const context = new FakeContext();
+      const home = await mkdtemp(join(tmpdir(), "bu-launch-idmismatch-"));
+      tempDirs.push(home);
+      await expect(
+        LaunchBackend.create(
+          {
+            profile: "default",
+            profileDir: join(home, "profile"),
+            executablePath: "/usr/bin/chromium",
+            downloadDir: join(home, "downloads"),
+            extensions: [ext("one")],
+          },
+          {
+            discoverBrowser: () =>
+              Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
+            launchPersistentContext: () => Promise.resolve(context as unknown as BrowserContext),
+            loadUnpackedExtension: () => Promise.resolve("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+            connectBrowserCdp: () => Promise.reject(new Error("must not connect")),
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "INTERNAL",
+        message: expect.stringMatching(
+          /"one".*zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.*abcdefghijklmnopabcdefghijklmnop/,
+        ) as string,
+      });
+      expect(context.closed).toBe(true);
+    });
+
     it("without extensions the launch options are exactly the defaults", async () => {
       let connected = 0;
+      let loads = 0;
       const { backend, launchCalls } = await createFixture(
         "default",
         { extensions: [] },
         {
+          loadUnpackedExtension: () => {
+            loads += 1;
+            return Promise.reject(new Error("must not load"));
+          },
           connectBrowserCdp: () => {
             connected += 1;
             return Promise.reject(new Error("must not connect"));
@@ -686,6 +803,7 @@ describe("LaunchBackend", () => {
       expect(JSON.stringify(options)).not.toContain("remote-debugging-port");
       expect(JSON.stringify(options)).not.toContain("load-extension");
       expect(connected).toBe(0);
+      expect(loads).toBe(0);
       expect(backend.cdp).toBeUndefined();
       expect(backend.loadedExtensions).toEqual([]);
       expect(backend.capabilities.extensions).toBe(false);
@@ -708,6 +826,7 @@ describe("LaunchBackend", () => {
         "default",
         { extensions: [ext("one")] },
         {
+          loadUnpackedExtension: loadOk,
           connectBrowserCdp: (profileDir) => {
             profiles.push(profileDir);
             return Promise.resolve(cdp);
@@ -719,16 +838,6 @@ describe("LaunchBackend", () => {
       await backend.close();
       await backend.close();
       expect(closed).toHaveLength(1);
-    });
-
-    it("refuses to launch when an extension directory contains a comma", async () => {
-      await expect(
-        createFixture(
-          "default",
-          { extensions: [ext("one"), { ...ext("two"), dir: "/tmp/a,b" }] },
-          {},
-        ),
-      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     });
 
     it("never gives extension arguments to a guest profile, even when extensions are passed", async () => {
@@ -770,6 +879,7 @@ describe("LaunchBackend", () => {
             );
             return context as unknown as BrowserContext;
           },
+          loadUnpackedExtension: loadOk,
           connectBrowserCdp: () => Promise.resolve(cdp),
         },
       );
@@ -806,6 +916,7 @@ describe("LaunchBackend", () => {
             discoverBrowser: () =>
               Promise.resolve({ executablePath: "/usr/bin/chromium", browserName: "Chromium" }),
             launchPersistentContext: () => Promise.resolve(context as unknown as BrowserContext),
+            loadUnpackedExtension: loadOk,
             connectBrowserCdp: () => Promise.reject(new Error("no endpoint")),
           },
         ),

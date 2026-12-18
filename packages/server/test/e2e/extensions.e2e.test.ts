@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LaunchBackend } from "../../src/daemon/launch-backend";
@@ -350,5 +351,35 @@ describe.skipIf(!chromiumAvailable)("extension control (launch mode)", () => {
         ops().openExtension({ extensionId, kind: "page", path: "missing.html" }),
       ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     });
+  });
+});
+
+describe.skipIf(!chromiumAvailable)("extension loading (launch mode)", () => {
+  it("loads an extension whose directory path contains a comma", async () => {
+    // The old --load-extension flag took a comma-separated list, so such a path could not be loaded.
+    const home = await tempDir("bu-ext,e2e-");
+    let backend: LaunchBackend | undefined;
+    try {
+      const store = new ExtensionStore(join(home, "extensions"));
+      await store.add({
+        source: { kind: "directory", path: join(here, "fixture-extension") },
+        grantSiteAccess: false,
+      });
+      const loaded = await store.loaded();
+      expect(loaded[0]?.dir).toContain(",");
+      backend = await LaunchBackend.create({
+        profile: "default",
+        profileDir: join(home, "profile"),
+        downloadDir: join(home, "downloads"),
+        executablePath: chromeBin,
+        headless: true,
+        extensions: loaded,
+      });
+      const list = await backend.extensions?.listExtensions();
+      expect(list?.map((extension) => extension.name)).toEqual(["BU Fixture"]);
+    } finally {
+      await backend?.close();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
