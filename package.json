@@ -1,6 +1,17 @@
 {
   "name": "browser-use-monorepo",
   "private": true,
+  "description": "MCP server and browser extension that let AI agents control a browser",
+  "license": "MIT",
+  "author": "DarkMatter-999",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DarkMatter-999/browser-use-mcp.git"
+  },
+  "homepage": "https://github.com/DarkMatter-999/browser-use-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/DarkMatter-999/browser-use-mcp/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {

@@ -2,7 +2,27 @@
   "name": "browseruse-mcp",
   "version": "0.0.0",
   "private": true,
-  "description": "Browser Use MCP server",
+  "description": "MCP server that lets AI agents control your browser tabs or a headless Chromium",
+  "license": "MIT",
+  "author": "DarkMatter-999",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DarkMatter-999/browser-use-mcp.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/DarkMatter-999/browser-use-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/DarkMatter-999/browser-use-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "browser-automation",
+    "ai-agents",
+    "chrome-devtools-protocol",
+    "playwright"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"
