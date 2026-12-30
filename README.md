@@ -34,7 +34,7 @@ activity.
 ## Install
 
 ```sh
-git clone <this repository> browseruse && cd browseruse
+git clone https://github.com/DarkMatter-999/browser-use-mcp.git && cd browser-use-mcp
 pnpm install
 pnpm build
 ```
@@ -404,4 +404,4 @@ Manifest V3 forbids `eval`, and a build test enforces the ordering.
 
 ## License
 
-Not yet decided.
+[MIT](LICENSE)
